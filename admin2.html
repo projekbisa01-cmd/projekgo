@@ -24901,6 +24901,10 @@
             const kodeSah = (k) => /^[A-Za-z0-9]{10,32}$/.test(String(k || ''));
             const tglSah = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
             const urlSah = (u) => typeof u === 'string' && u.length <= 500 && /^https:\/\/[^\s"'<>`\\]+$/i.test(u);
+            // (2 Des 2026) QRIS: sumber gambar & alamat yang boleh dipakai aplikasi pelanggan
+            const QRIS_PEL_BAWAAN = 'https://i.ibb.co.com/Q38N4DB5/QRIS-5.jpg';
+            const urlPelOk = (u) => urlSah(u) && /^https:\/\/(i\.ibb\.co(\.com)?|firebasestorage\.googleapis\.com)\//i.test(u);
+            const asalTag = (u) => !urlSah(u) ? '' : (/^https:\/\/firebasestorage\.googleapis\.com\//i.test(u) ? '<span class="kr-tg ok">Firebase</span>' : '<span class="kr-tg" style="background:#FEF3C7;color:#78350F">Masih ImgBB</span>');
             const qKodeSah = (k) => /^(p[1-4]|g[1-6])$/.test(String(k || ''));
             const SHIFT_SAH = ['pagi', 'siang', 'parttime'];
             const ABJAD = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
@@ -24960,6 +24964,7 @@
             // ---------- STATE ----------
             let master = {}, masterSiap = false, masterGalat = '';
             let qris = null, qrisSiap = false;
+            let qrisPel = null;            // (2 Des 2026) atur_publik/qris_pelanggan: QRIS yang tampil di aplikasi pelanggan
             let mulaiSudah = false;
             let v = { hal: 'list', uid: null, tab: 'semua', cari: '', prefill: null, dariBaru: false };
             let fotoBaru = null;           // base64 hasil kompres di form
@@ -24981,6 +24986,10 @@
                     qrisSiap = true;
                     renderDariData();
                 }, (e) => { qrisSiap = true; console.warn('[KR] qris', e); renderDariData(); });
+                onSnapshot(doc(db, 'atur_publik', 'qris_pelanggan'), (s) => {
+                    qrisPel = s.exists() ? (s.data() || null) : null;
+                    if (v.hal === 'qris') renderDariData();
+                }, (e) => console.warn('[KR] qris pelanggan', e));
             }
             // Pembaruan data dari server tidak menggambar ulang form yang sedang terbuka,
             // supaya tanggal/isian yang baru dipilih admin tidak kembali ke nilai lama.
@@ -25728,12 +25737,29 @@
                 let gambarHtml = '';
                 for (let n = 1; n <= 6; n++) {
                     const gg = g(n);
-                    gambarHtml += `<div class="kr-q ${gg.limit ? 'lim' : ''}"><div class="kr-qimg">${img(gg.url)}</div>
-                        <div class="kr-qt">${esc(gg.label || 'QRIS-' + n)} ${dipakai.has(String(n)) ? '<span class="kr-tg ok">Dipakai</span>' : '<span class="kr-tg">Cadangan</span>'}</div>
+                    gambarHtml += `<div class="kr-q ${gg.limit ? 'lim' : ''}"><div class="kr-qimg" data-kr-gimg="${n}">${img(gg.url)}</div>
+                        <div class="kr-qt">${esc(gg.label || 'QRIS-' + n)} ${dipakai.has(String(n)) ? '<span class="kr-tg ok">Dipakai</span>' : '<span class="kr-tg">Cadangan</span>'} <span data-kr-gasal="${n}">${asalTag(gg.url)}</span></div>
+                        <button type="button" class="kr-btn g" data-kr="qup" data-no="${n}" style="width:100%;margin:4px 0;font-size:11px;padding:7px 6px"><i class="fa-solid fa-upload"></i> ${urlSah(gg.url) ? 'Ganti dari HP' : 'Unggah dari HP'}</button>
                         <input class="kr-in" data-kr-glabel="${n}" value="${esc(gg.label || '')}" placeholder="Nama, mis. QRIS-${n}" maxlength="20">
                         <input class="kr-in" data-kr-gurl="${n}" value="${esc(gg.url || '')}" placeholder="https://i.ibb.co.com/…" maxlength="500" inputmode="url" style="font-size:10px">
                         <label class="kr-chk" style="margin-top:0"><input type="checkbox" data-kr-glimit="${n}" ${gg.limit ? 'checked' : ''}><span>Tandai limit</span></label></div>`;
                 }
+                // (2 Des 2026) QRIS untuk aplikasi pelanggan: pilih salah satu dari 6 slot + nama penerima
+                const slotPel = (qrisPel && /^[1-6]$/.test(String(qrisPel.slot))) ? String(qrisPel.slot)
+                    : (String([1, 2, 3, 4, 5, 6].find(n => g(n).url === QRIS_PEL_BAWAAN) || '5'));
+                const pelHtml = `<div class="kr-card"><p class="kr-h"><i class="fa-solid fa-store"></i> QRIS untuk aplikasi pelanggan</p>
+                        <p class="kr-sub">Dipakai di checkout pelanggan. Pelanggan hanya bisa melihat gambar &amp; nama ini, bukan pembagian QRIS rider.</p>
+                        <div style="display:flex;gap:10px;margin-top:9px;align-items:flex-start">
+                            <div class="kr-qimg" data-kr-pimg style="width:96px;flex:none">${img(g(slotPel).url)}</div>
+                            <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px">
+                                <label class="kr-sub" style="margin:0;font-weight:800">Pakai QRIS
+                                    <select class="kr-in" data-kr-pslot>${[1, 2, 3, 4, 5, 6].map(n => `<option value="${n}" ${String(n) === slotPel ? 'selected' : ''}>${esc(g(n).label || 'QRIS-' + n)}${urlSah(g(n).url) ? '' : ' (kosong)'}</option>`).join('')}</select></label>
+                                <label class="kr-sub" style="margin:0;font-weight:800">Nama penerima saat di-scan
+                                    <input class="kr-in" data-kr-pnama maxlength="40" placeholder="mis. PROJEKGO GOMBONG" value="${esc((qrisPel && qrisPel.nama) || '')}"></label>
+                            </div>
+                        </div>
+                        <p class="kr-sub">Kalau QRIS ini kena limit, pilih QRIS lain lalu tekan "Simpan pengaturan QRIS". ${qrisPel ? '' : '<b>Belum pernah disimpan</b> — aplikasi pelanggan masih memakai QRIS-5 bawaan.'}</p>
+                    </div>`;
                 const q = v.cari.toLowerCase();
                 const petaHtml = aktif.filter(x => !q || x.uid.toLowerCase().includes(q) || String(x.name).toLowerCase().includes(q))
                     .map(x => `<div class="kr-assign"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.name)} <span class="kr-u">${esc(x.uid)}</span></span><select class="kr-in" data-kr-qris="${esc(x.uid)}">${opsiQris(qKodeRider(x.uid))}</select></div>`).join('') || '<p class="kr-kosong">Tidak ada rider.</p>';
@@ -25745,8 +25771,9 @@
                         <div class="kr-qgrid" style="margin-top:9px">${posisiHtml}</div>
                         ${khusus ? `<p class="kr-sub">${khusus} rider memakai QRIS khusus (diatur manual).</p>` : ''}
                     </div>
+                    ${pelHtml}
                     <div class="kr-card"><p class="kr-h"><i class="fa-solid fa-images"></i> 6 gambar QRIS</p>
-                        <p class="kr-sub">Upload gambar ke i.ibb.co (seperti sekarang), lalu tempel link langsung gambarnya (berakhiran .jpg / .png) di sini.</p>
+                        <p class="kr-sub">Tekan "Unggah dari HP": gambar tersimpan di Firebase milik ProjekGo dan hanya admin yang bisa menggantinya. Kotak link di bawah tiap gambar tetap bisa dipakai sebagai cadangan. Setelah mengunggah, tekan "Simpan pengaturan QRIS".</p>
                         <div class="kr-qgrid" style="margin-top:9px">${gambarHtml}</div>
                     </div>
                     <button type="button" class="kr-btn p" data-kr="simpanqris"><i class="fa-solid fa-floppy-disk"></i> Simpan pengaturan QRIS</button>
@@ -25755,8 +25782,62 @@
                         <div class="kr-search" style="margin-top:8px"><i class="fa-solid fa-search"></i><input id="kr-cari" class="kr-in" type="search" placeholder="Cari rider…" value="${esc(v.cari)}" autocomplete="off"></div>
                         <div class="kr-list" style="margin-top:8px;max-height:45vh">${petaHtml}</div>
                     </div>`;
+                const ps = r.querySelector('[data-kr-pslot]');
+                if (ps) ps.onchange = () => { const u = String((r.querySelector(`[data-kr-gurl="${ps.value}"]`) || {}).value || '').trim(); const pi = r.querySelector('[data-kr-pimg]'); if (pi) pi.innerHTML = img(u); };
                 const cari = document.getElementById('kr-cari');
                 if (cari) cari.oninput = () => { v.cari = cari.value.slice(0, 40); const pos = cari.selectionStart; renderQris(r); const c2 = document.getElementById('kr-cari'); if (c2) { c2.focus(); try { c2.setSelectionRange(pos, pos); } catch (e) {} } };
+            }
+
+            // (2 Des 2026) Unggah gambar QRIS ke Firebase Storage (folder qris/, hanya admin).
+            // QR harus tetap tajam: lebar maks 1080, latar putih, PNG tetap PNG, selain itu JPEG kualitas tinggi.
+            let qFile = null;
+            function unggahQris(no) {
+                if (!/^[1-6]$/.test(String(no))) return;
+                if (!qFile) { qFile = document.createElement('input'); qFile.type = 'file'; qFile.accept = 'image/png,image/jpeg,image/webp'; qFile.hidden = true; document.body.appendChild(qFile); }
+                qFile.onchange = async () => {
+                    const f = qFile.files && qFile.files[0]; qFile.value = '';
+                    if (!f || !/^image\//.test(f.type)) return;
+                    loader(true);
+                    try {
+                        const blob = await rapikanQris(f);
+                        if (blob.size > 1.9 * 1024 * 1024) throw Object.assign(new Error('besar'), { code: 'terlalu-besar' });
+                        const png = blob.type === 'image/png';
+                        const st = await import('https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js');
+                        const nama = Date.now() + '_' + Math.random().toString(36).slice(2, 8) + (png ? '.png' : '.jpg');
+                        const ref = st.ref(st.getStorage(), 'qris/' + nama);
+                        await st.uploadBytes(ref, blob, { contentType: png ? 'image/png' : 'image/jpeg', cacheControl: 'public,max-age=86400' });
+                        const url = await st.getDownloadURL(ref);
+                        if (!urlSah(url)) throw new Error('link tidak sah');
+                        const inp = document.querySelector(`[data-kr-gurl="${no}"]`); if (inp) inp.value = url;
+                        const box = document.querySelector(`[data-kr-gimg="${no}"]`); if (box) box.innerHTML = `<img src="${esc(url)}" alt="" loading="lazy" referrerpolicy="no-referrer">`;
+                        const tg = document.querySelector(`[data-kr-gasal="${no}"]`); if (tg) tg.innerHTML = asalTag(url);
+                        const ps = document.querySelector('[data-kr-pslot]'); if (ps && ps.value === String(no)) { const pi = document.querySelector('[data-kr-pimg]'); if (pi) pi.innerHTML = `<img src="${esc(url)}" alt="" loading="lazy" referrerpolicy="no-referrer">`; }
+                        alertAman('Gambar terunggah', 'Tekan "Simpan pengaturan QRIS" supaya rider & pelanggan memakai gambar baru ini.', 'success');
+                    } catch (e) {
+                        const k = (e && e.code) || 'galat';
+                        alertAman('Gagal mengunggah', k === 'terlalu-besar' ? 'Gambar terlalu besar. Pakai gambar yang lebih kecil.' : 'Gagal (' + esc(k) + ').' + (String(k).indexOf('unauthorized') >= 0 ? ' Pasang Storage Rules QRIS dulu.' : ' Periksa internet lalu coba lagi.'), 'error');
+                    } finally { loader(false); }
+                };
+                qFile.click();
+            }
+            function rapikanQris(file) {
+                return new Promise((ok, gagal) => {
+                    const u = URL.createObjectURL(file), im = new Image();
+                    im.onload = () => {
+                        const r = Math.min(1, 1080 / im.naturalWidth);
+                        const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(im.naturalWidth * r)); c.height = Math.max(1, Math.round(im.naturalHeight * r));
+                        const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = 'high'; x.drawImage(im, 0, 0, c.width, c.height);
+                        URL.revokeObjectURL(u);
+                        const png = file.type === 'image/png';
+                        c.toBlob((b) => {
+                            if (!b) return gagal(new Error('gagal'));
+                            if (png && b.size > 1.9 * 1024 * 1024) return c.toBlob((j) => j ? ok(j) : gagal(new Error('gagal')), 'image/jpeg', 0.92);
+                            ok(b);
+                        }, png ? 'image/png' : 'image/jpeg', png ? undefined : 0.92);
+                    };
+                    im.onerror = () => { URL.revokeObjectURL(u); gagal(new Error('gambar rusak')); };
+                    im.src = u;
+                });
             }
 
             async function simpanQris() {
@@ -25775,6 +25856,10 @@
                     if (!urlSah(gambar[no].url)) return alertAman('Gambar Kosong', `Posisi ${i} memakai ${esc(gambar[no].label)} yang belum punya link gambar. Isi link-nya dulu atau pilih QRIS lain.`, 'warning');
                     posisi[String(i)] = no;
                 }
+                const pSlot = String((document.querySelector('[data-kr-pslot]') || {}).value || '');
+                const pNama = teks((document.querySelector('[data-kr-pnama]') || {}).value, 40);
+                if (!/^[1-6]$/.test(pSlot)) return;
+                if (!urlPelOk(gambar[pSlot].url)) return alertAman('QRIS Pelanggan', `${esc(gambar[pSlot].label)} belum punya gambar dari Firebase atau i.ibb.co. Unggah gambarnya dulu atau pilih QRIS lain untuk aplikasi pelanggan.`, 'warning');
                 loader(true);
                 try {
                     const isi = { gambar, posisi, diperbarui_at: serverTimestamp(), diperbarui_oleh: emailSaya() };
@@ -25784,8 +25869,11 @@
                         daftarAktif().forEach(x => { peta[x.uid] = 'p' + (QRIS_LAMA.peta[x.uid] || posisiHash(x.uid)); });
                         isi.rider = peta;
                     }
-                    await setDoc(qrisRef(), isi, { merge: true });
-                    alertAman('Tersimpan', 'Pengaturan QRIS sudah tersimpan.', 'success');
+                    const bt = writeBatch(db);
+                    bt.set(qrisRef(), isi, { merge: true });
+                    bt.set(doc(db, 'atur_publik', 'qris_pelanggan'), { slot: pSlot, url: gambar[pSlot].url, nama: pNama, diubah_at: serverTimestamp(), diubah_oleh: emailSaya() });
+                    await bt.commit();
+                    alertAman('Tersimpan', 'Pengaturan QRIS sudah tersimpan. Aplikasi pelanggan memakai ' + esc(gambar[pSlot].label) + '.', 'success');
                 } catch (e) { alertAman('Gagal', esc(e && (e.code || e.message)), 'error'); } finally { loader(false); }
             }
 
@@ -26574,6 +26662,7 @@
                 else if (aksi === 'ulasan') { v = Object.assign(v, { hal: 'ulasan', cari: '' }); render(); window.scrollTo(0, 0); if (ulasanCache === null && (v.ultab || 'ulasan') === 'ulasan') muatUlasan(); }
                 else if (aksi === 'simpan') simpanForm();
                 else if (aksi === 'simpanqris') simpanQris();
+                else if (aksi === 'qup') unggahQris(String(t.dataset.no || ''));
                 else if (aksi === 'sinkron') sinkron();
                 else if (aksi === 'keluarkan' && uidSah(uid)) keluarkan(uid);
                 else if (aksi === 'aktifkan' && uidSah(uid)) aktifkanLagi(uid);
