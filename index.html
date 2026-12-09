@@ -18625,7 +18625,12 @@
             if (isFirstTime || isPinged) {
                 
                 // --- TRIGGER NOTIFIKASI ANDROID (WEBVIEW) ---
-                if (window.AndroidInterface && window.AndroidInterface.triggerOrderNotification) {
+                // (9 Des 2026 sore, APK versi 10) aplikasi sedang tampil: suara order DIULANG TERUS sampai "Terima" ditekan
+                // (juga saat admin menekan "Up"). Aplikasi di belakang / APK lama: cara lama (notifikasi 1x).
+                if (window.AndroidInterface && typeof window.AndroidInterface.mulaiDeringOrder === 'function' && window.__appDepan !== false && !document.hidden && typeof window.rdMulai === 'function') {
+                    window.rdMulai();
+                    try { if ("vibrate" in navigator) navigator.vibrate([500, 300, 500]); } catch (eG) {}
+                } else if (window.AndroidInterface && window.AndroidInterface.triggerOrderNotification) {
                     window.AndroidInterface.triggerOrderNotification(
                         "ORDERAN MASUK! 🛵", 
                         "Ada pesanan baru, segera buka aplikasi!"
@@ -18728,6 +18733,7 @@
                     }
 
                     // Hentikan nada dering dan getar seketika
+                    if (typeof window.rdBerhenti === 'function') window.rdBerhenti();   // (9 Des 2026) dering berulang APK versi 10
                     if(window.incomingOrderAudio) {
                         window.incomingOrderAudio.pause();
                         window.incomingOrderAudio.currentTime = 0;
@@ -31974,6 +31980,37 @@ window.PembuatQR = PembuatQR;
 })();
 </script>
 <!-- ================= AKHIR BERANDA V3 ================= -->
+
+<!-- ================= DERING ORDER BERULANG (9 Des 2026 sore, APK versi 10) =================
+     Pop up order masuk tampil -> APK membunyikan suara order berulang sampai rider menekan "Terima".
+     Berhenti sendiri bila pop up hilang (order ditarik / dibatalkan admin). Tidak ada read/tulis Firebase. -->
+<script>
+(function () {
+    'use strict';
+    var jaga = null;
+    function ai() { var a = window.AndroidInterface; return (a && typeof a.mulaiDeringOrder === 'function') ? a : null; }
+    function popupTampil() {
+        var p = document.getElementById('incoming-order-popup');
+        if (!p || !window.currentIncomingOrderId) return false;
+        return !p.classList.contains('hidden') && p.style.display !== 'none';
+    }
+    window.rdBerhenti = function () {
+        if (jaga) { clearInterval(jaga); jaga = null; }
+        var a = ai(); if (a && typeof a.hentikanDeringOrder === 'function') { try { a.hentikanDeringOrder(); } catch (e) {} }
+    };
+    window.rdMulai = function () {
+        var a = ai(); if (!a) return false;
+        try { a.mulaiDeringOrder(); } catch (e) { return false; }
+        if (!jaga) jaga = setInterval(function () { if (!popupTampil()) window.rdBerhenti(); }, 700);
+        return true;
+    };
+    // Tombol "Up" admin saat aplikasi tampil (dipanggil APK): pop up masih ada -> berbunyi lagi
+    window.upDariAdmin = function () {
+        if (popupTampil()) { window.rdMulai(); try { if ('vibrate' in navigator) navigator.vibrate([500, 300, 500]); } catch (e) {} }
+    };
+})();
+</script>
+<!-- ================= AKHIR DERING ORDER BERULANG ================= -->
 
 </body>
 </html>
