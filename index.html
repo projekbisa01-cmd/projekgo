@@ -18628,7 +18628,7 @@
                 // (9 Des 2026 sore, APK versi 10) aplikasi sedang tampil: suara order DIULANG TERUS sampai "Terima" ditekan
                 // (juga saat admin menekan "Up"). Aplikasi di belakang / APK lama: cara lama (notifikasi 1x).
                 if (window.AndroidInterface && typeof window.AndroidInterface.mulaiDeringOrder === 'function' && window.__appDepan !== false && !document.hidden && typeof window.rdMulai === 'function') {
-                    window.rdMulai();
+                    window.rdMulai(isPinged);   // isPinged = admin menekan "Up" -> alarm bawaan HP
                     try { if ("vibrate" in navigator) navigator.vibrate([500, 300, 500]); } catch (eG) {}
                 } else if (window.AndroidInterface && window.AndroidInterface.triggerOrderNotification) {
                     window.AndroidInterface.triggerOrderNotification(
@@ -31998,15 +31998,45 @@ window.PembuatQR = PembuatQR;
         if (jaga) { clearInterval(jaga); jaga = null; }
         var a = ai(); if (a && typeof a.hentikanDeringOrder === 'function') { try { a.hentikanDeringOrder(); } catch (e) {} }
     };
-    window.rdMulai = function () {
+    // up = true: tombol "Up" admin -> alarm bawaan HP (APK yang punya mulaiDeringUp). false: suara order ProjekGo.
+    window.rdMulai = function (up) {
         var a = ai(); if (!a) return false;
-        try { a.mulaiDeringOrder(); } catch (e) { return false; }
+        try { if (up === true && typeof a.mulaiDeringUp === 'function') a.mulaiDeringUp(); else a.mulaiDeringOrder(); } catch (e) { return false; }
         if (!jaga) jaga = setInterval(function () { if (!popupTampil()) window.rdBerhenti(); }, 700);
         return true;
     };
+    // ---------- (9 Des 2026) BADGE PROJEKGO di atas aplikasi lain (APK versi 10) ----------
+    // Halaman hanya memberi tahu APK: nomor antrean (angka saja) & ada/tidaknya order masuk yang belum diterima.
+    (function () {
+        var b = window.AndroidInterface;
+        if (!b || typeof b.badgeAntre !== 'function' || typeof b.badgeOrderMasuk !== 'function') return;
+        var antreLama = null, orderLama = null;
+        function kirimAntre() {
+            var p = document.getElementById('my-queue-position'); if (!p) return;
+            var m = String(p.textContent || '').replace(/\s+/g, ' ').trim().match(/^#?\s*(\d{1,3})$/);
+            var n = m ? String(parseInt(m[1], 10)) : '';
+            if (n === antreLama) return;
+            antreLama = n;
+            try { b.badgeAntre(n); } catch (e) {}
+        }
+        function kirimOrder() {
+            var ada = popupTampil();
+            if (ada === orderLama) return;
+            orderLama = ada;
+            try { b.badgeOrderMasuk(ada); } catch (e) {}
+        }
+        function pasang() {
+            var p = document.getElementById('my-queue-position');
+            if (p && window.MutationObserver) new MutationObserver(kirimAntre).observe(p, { childList: true, characterData: true, subtree: true });
+            kirimAntre(); kirimOrder();
+            setInterval(function () { kirimOrder(); kirimAntre(); }, 1000);
+        }
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', pasang); else pasang();
+    })();
+
     // Tombol "Up" admin saat aplikasi tampil (dipanggil APK): pop up masih ada -> berbunyi lagi
     window.upDariAdmin = function () {
-        if (popupTampil()) { window.rdMulai(); try { if ('vibrate' in navigator) navigator.vibrate([500, 300, 500]); } catch (e) {} }
+        if (popupTampil()) { window.rdMulai(true); try { if ('vibrate' in navigator) navigator.vibrate([500, 300, 500]); } catch (e) {} }
     };
 })();
 </script>
