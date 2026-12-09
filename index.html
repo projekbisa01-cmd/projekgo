@@ -11192,6 +11192,21 @@
 
         function getDeviceID() {
             let deviceId = localStorage.getItem('projekgo_device_id');
+            // (9 Des 2026) KODE HP TETAP dari APK versi 10: tetap sama walau cache dihapus / aplikasi
+            // dipasang ulang. Kode lama (acak, tersimpan di HP) dicatat sebagai "lama" supaya HP yang
+            // sama dikenali dan pemegang akunnya dipindahkan otomatis (tanpa minta izin login ke admin).
+            let kodeHp = '';
+            try { if (window.AndroidInterface && typeof window.AndroidInterface.getKodeHp === 'function') kodeHp = String(window.AndroidInterface.getKodeHp() || ''); } catch (e) {}
+            if (/^[0-9a-f]{24}$/.test(kodeHp)) {
+                const baru = 'hp_' + kodeHp;
+                if (deviceId !== baru) {
+                    try {
+                        if (deviceId && deviceId.indexOf('hp_') !== 0) localStorage.setItem('projekgo_device_id_lama', deviceId);
+                        localStorage.setItem('projekgo_device_id', baru);
+                    } catch (e) {}
+                }
+                return baru;
+            }
             if (!deviceId) {
                 deviceId = 'dev_' + Math.random().toString(36).substr(2, 9) + '_' + Date.now();
                 localStorage.setItem('projekgo_device_id', deviceId);
@@ -17136,6 +17151,7 @@
                       let dPegang;
                       if (window._dokPerangkat && window._dokPerangkat.uid === cleanUid) dPegang = window._dokPerangkat.data;
                       else { const snapPegang = await getDoc(deviceRef); dPegang = snapPegang.exists() ? snapPegang.data() : null; }
+                      dPegang = window.samakanIdHp(deviceRef, dPegang, devIdToken);   // (9 Des 2026) kode HP tetap
                       if (dPegang && dPegang.device_id && dPegang.device_id !== devIdToken) {
                           console.warn("Akun sedang dipegang HP lain, token HP ini tidak disimpan.");
                           return;
@@ -17194,6 +17210,22 @@
               return (merk + ' (' + lewat + ')').substring(0, 60);
           };
 
+          // (9 Des 2026) PINDAH KE KODE HP TETAP: dokumen perangkat masih mencatat kode lama (acak) milik
+          // HP INI -> diganti ke kode tetap, sekali saja. HP lain tidak bisa memakai ini karena kode lama
+          // hanya tersimpan di HP itu sendiri.
+          window.samakanIdHp = function (ref, d, devId) {
+              try {
+                  const lama = localStorage.getItem('projekgo_device_id_lama') || '';
+                  if (d && d.device_id && devId && d.device_id !== devId && lama && d.device_id === lama) {
+                      d.device_id = devId;
+                      setDoc(ref, { device_id: devId, nama_perangkat: window.namaPerangkat() }, { merge: true })
+                          .then(() => { try { localStorage.removeItem('projekgo_device_id_lama'); } catch (e) {} })
+                          .catch((e) => console.warn('Pindah kode HP gagal:', e && e.code));
+                  }
+              } catch (e) {}
+              return d;
+          };
+
           // Nilai balik: 'boleh' | 'menunggu' | 'ditolak'
           window.cekIzinLogin = async function(uid) {
               const cleanUid = String(uid || '').trim().toUpperCase();
@@ -17205,7 +17237,7 @@
               try {
                   const ref = refPerangkat(cleanUid);
                   const snap = await getDoc(ref);
-                  const d = snap.exists() ? snap.data() : null;
+                  const d = window.samakanIdHp(ref, snap.exists() ? snap.data() : null, devId);
 
                   // Akun sedang bebas (belum ada HP, atau HP sebelumnya sudah logout).
                   if (!d || !d.device_id) {
@@ -17316,7 +17348,7 @@
               if (_unsubPerangkat) { try { _unsubPerangkat(); } catch (e) {} _unsubPerangkat = null; }
               _unsubPerangkat = onSnapshot(refPerangkat(cleanUid), (snap) => {
                   if (!snap.exists()) return;
-                  const d = snap.data();
+                  const d = window.samakanIdHp(refPerangkat(cleanUid), snap.data(), devId);   // (9 Des 2026) kode HP tetap: HP ini tidak dikira HP lain
                   window._dokPerangkat = { uid: cleanUid, data: d }; // dipakai pengaman token & penjaga token (tanpa read tambahan)
                   const sedangDipakai = (typeof currentUserUID !== 'undefined' && currentUserUID === cleanUid);
 
@@ -18420,12 +18452,17 @@
                   } finally { sedangCekMilik = false; }
               };
 
-              // Jaring pengaman: selama ada order di layar, cek ulang tiap 2 menit
-              // (1 read per cek, hanya saat aplikasi sedang terbuka di layar).
+              // Jaring pengaman: selama ada order di layar, cek ulang ke server.
+              // DIUBAH (9 Des 2026): tiap 45 detik (dulu 2 menit), DAN langsung saat aplikasi dibuka lagi /
+              // sinyal kembali -- supaya order yang dibatalkan / di-pending admin tidak tertinggal di layar
+              // Berjalan. Tetap 1 read per cek, hanya saat ada order di layar & aplikasi terbuka.
               if (!window._timerCekMilikOrder) {
                   window._timerCekMilikOrder = setInterval(() => {
                       if (!document.hidden && typeof window.pastikanOrderMasihMilikku === 'function') window.pastikanOrderMasihMilikku();
-                  }, 120000);
+                  }, 45000);
+                  const cekSaatKembali = () => { if (!document.hidden && typeof window.pastikanOrderMasihMilikku === 'function') setTimeout(() => window.pastikanOrderMasihMilikku(), 800); };
+                  document.addEventListener('visibilitychange', cekSaatKembali);
+                  window.addEventListener('online', cekSaatKembali);
               }
               // ==============================================================================
               activeOrderUnsubscribeQuery = onSnapshot(q, (snapshot) => {
@@ -18657,6 +18694,19 @@
                     // 'assigned' -- tanda ini mencegah pop-up muncul untuk kedua kalinya.
                     window.orderDiterimaLokal = docId;
                     localStorage.removeItem(`order_start_${docId}`); // Bersihkan memori
+
+                    // (9 Des 2026) JALUR CADANGAN (APK versi 10): konfirmasi "diterima" ikut dikirim dari sisi
+                    // Android. Kalau halaman ini ditidurkan HP (mis. rider langsung membuka WhatsApp / Maps),
+                    // admin tetap melihat order sudah di-ACC. APK hanya mengubah order yang MASIH menunggu
+                    // dan MASIH milik rider ini (dicek ke server + aturan Firestore).
+                    try {
+                        const ai = window.AndroidInterface;
+                        const u = window.riderAuth && window.riderAuth.currentUser;
+                        if (ai && typeof ai.terimaOrderCadangan === 'function' && u) {
+                            const uidC = String(currentUserUID || '').trim().toUpperCase();
+                            u.getIdToken().then((t) => { try { ai.terimaOrderCadangan(String(docId), uidC, t); } catch (e) {} }).catch(() => {});
+                        }
+                    } catch (eCad) { /* tidak wajib */ }
                     
                     // 1. PINDAH LAYAR & TUTUP POPUP SECARA INSTAN (OPTIMISTIC UI)
                     if (popup) {
@@ -31524,5 +31574,129 @@ window.PembuatQR = PembuatQR;
 })();
 </script>
 <!-- ================= AKHIR BERANDA BARU ================= -->
+<!-- ================= (9 Des 2026) APK VERSI 10: NOTA GAMBAR =================
+     1. NOTA SEBAGAI GAMBAR: tombol "Kirim ke WhatsApp" di Nota (order berjalan & Nota Belanja) mengirim
+        GAMBAR nota + teks nota sebagai keterangan. Hanya di APK versi 10 (AndroidInterface.kirimGambarWA);
+        APK lama / browser tetap mengirim teks seperti sebelumnya. Gambar dibuat di HP, tidak diunggah ke server.
+        Nota order berjalan TIDAK memuat nama pelanggan (sama dengan versi teks).
+     2. SUARA ORDER MASUK: memakai suara khusus ProjekGo dari APK (res/raw/suara_order.ogg), tanpa pengumuman.
+        Tidak membaca/menulis Firebase. -->
+<style>
+    .ngv { position: fixed; left: -10000px; top: 0; width: 360px; background: #FFFFFF; color: #1C1917; font-family: 'Plus Jakarta Sans', system-ui, sans-serif; border-radius: 0; }
+    .ngv-h { background: #1C1917; color: #fff; padding: 16px 18px 14px; }
+    .ngv-h b { display: block; font-size: 18px; font-weight: 800; letter-spacing: .02em; }
+    .ngv-h span { display: block; font-size: 12px; color: #FDBA74; font-weight: 700; margin-top: 3px; }
+    .ngv-m { padding: 12px 18px 4px; font-size: 13px; color: #57534E; font-weight: 600; display: flex; justify-content: space-between; gap: 10px; }
+    .ngv-i { padding: 6px 18px 2px; }
+    .ngv-r { display: flex; justify-content: space-between; gap: 14px; padding: 5px 0; font-size: 14.5px; }
+    .ngv-r span { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+    .ngv-r b { white-space: nowrap; font-weight: 800; }
+    .ngv-s { font-size: 12px; color: #78716C; font-weight: 600; margin: -3px 0 3px 10px; }
+    .ngv-g { border-top: 2px dashed #D6CFC6; margin: 8px 18px; }
+    .ngv-k { padding: 0 18px; }
+    .ngv-k .ngv-r span { color: #57534E; }
+    .ngv-t { margin: 8px 18px 0; background: #FFF1E6; border-radius: 12px; padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; }
+    .ngv-t span { font-size: 14px; font-weight: 800; color: #9A3412; }
+    .ngv-t b { font-size: 22px; font-weight: 900; color: #C2410C; }
+    .ngv-f { padding: 12px 18px 16px; text-align: center; font-size: 12px; color: #78716C; font-weight: 600; line-height: 1.5; }
+    .ngv-f b { color: #1C1917; }
+</style>
+<script>
+(function () {
+    'use strict';
+    var rp = function (n) { return 'Rp ' + (Number(n) || 0).toLocaleString('id-ID'); };
+    var el = function (t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+    var adaGambarWA = function () { try { return !!(window.AndroidInterface && typeof window.AndroidInterface.kirimGambarWA === 'function'); } catch (e) { return false; } };
+
+    // ---------- 1. NOTA SEBAGAI GAMBAR ----------
+    function susunNota(p) {
+        var d = rvNotaData(p);
+        var w = el('div', 'ngv');
+        var h = el('div', 'ngv-h');
+        h.appendChild(el('b', '', 'NOTA PROJEKGO'));
+        h.appendChild(el('span', '', new Date().toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })));
+        w.appendChild(h);
+        var elRider = document.getElementById('profile-name');
+        var rider = String(elRider ? elRider.innerText : '').replace(/\s+/g, ' ').trim().slice(0, 40);
+        var m = el('div', 'ngv-m');
+        m.appendChild(el('span', '', rider ? 'Rider: ' + rider : 'Rider ProjekGo'));
+        // nama pelanggan hanya di Nota Belanja & hanya kalau rider mengisinya (order berjalan: tidak pernah)
+        var nama = String(d.nama || '').trim();
+        if (!d.aktif && nama && !/^pelanggan(\s+projekgo)?$/i.test(nama)) m.appendChild(el('span', '', 'Untuk: ' + nama.slice(0, 30)));
+        w.appendChild(m);
+        var jml = 0;
+        if (d.items.length) {
+            var isi = el('div', 'ngv-i');
+            d.items.forEach(function (it) {
+                var q = ntQ(it); jml += q;
+                var r = el('div', 'ngv-r'); r.appendChild(el('span', '', String(it.name || 'Barang').slice(0, 80))); r.appendChild(el('b', '', rp(it.price))); isi.appendChild(r);
+                if (q > 1) isi.appendChild(el('div', 'ngv-s', q + ' pcs × ' + rp(Math.round((Number(it.price) || 0) / q))));
+            });
+            w.appendChild(isi);
+        }
+        w.appendChild(el('div', 'ngv-g'));
+        var k = el('div', 'ngv-k');
+        var baris = function (a, b) { var r = el('div', 'ngv-r'); r.appendChild(el('span', '', a)); r.appendChild(el('b', '', b)); k.appendChild(r); };
+        if (d.items.length) baris('Belanja (' + jml + ' barang)', rp(d.total - d.ongkir - d.extra));
+        if (d.ongkir > 0) baris('Ongkir', rp(d.ongkir));
+        if (d.extra > 0) baris('Tambahan', rp(d.extra));
+        w.appendChild(k);
+        var t = el('div', 'ngv-t'); t.appendChild(el('span', '', 'TOTAL')); t.appendChild(el('b', '', rp(d.total))); w.appendChild(t);
+        var f = el('div', 'ngv-f');
+        f.appendChild(document.createTextNode('Mohon dicek lagi ya kak, terima kasih 🙏'));
+        f.appendChild(el('br'));
+        f.appendChild(el('b', '', 'PROJEKGO'));
+        f.appendChild(document.createTextNode(' · Admin 0812-9280-2623'));
+        w.appendChild(f);
+        return w;
+    }
+    // Gambar PNG (base64, tanpa awalan data:) atau null kalau gagal
+    window.ntGambarNota = async function (p) {
+        if (typeof html2canvas !== 'function') return null;
+        var w = susunNota(p);
+        document.body.appendChild(w);
+        try {
+            if (document.fonts && document.fonts.ready) { try { await document.fonts.ready; } catch (e) {} }
+            var c = await html2canvas(w, { scale: 2, backgroundColor: '#FFFFFF', useCORS: false, logging: false });
+            var url = c.toDataURL('image/png');
+            return url.indexOf('data:image/png;base64,') === 0 ? url.slice(22) : null;
+        } catch (e) {
+            console.warn('Gambar nota gagal dibuat:', e);
+            return null;
+        } finally {
+            if (w.parentNode) w.parentNode.removeChild(w);
+        }
+    };
+    async function kirimGambar(p, phone, teks, btnId) {
+        var b = document.getElementById(btnId), asli = b ? b.innerHTML : '';
+        if (b) { b.disabled = true; b.innerHTML = '<i class="fa-solid fa-spinner animate-spin"></i> Menyiapkan gambar…'; }
+        var ok = false;
+        try {
+            var png = await window.ntGambarNota(p);
+            if (png) ok = !!window.AndroidInterface.kirimGambarWA(png, phone || '', teks);
+        } catch (e) { ok = false; }
+        if (b) { b.disabled = false; b.innerHTML = asli; }
+        if (!ok) {
+            if (typeof window.showCustomToast === 'function') window.showCustomToast('Gambar nota gagal dibuat, dikirim sebagai teks');
+            window.openWaSelector(phone || '', teks);
+        }
+    }
+    function bungkus(nama, p, btnId, ambilPhone) {
+        var asli = window[nama];
+        if (typeof asli !== 'function') return;
+        window[nama] = function () {
+            if (!adaGambarWA()) return asli.apply(this, arguments);   // APK lama / browser: teks seperti dulu
+            var d = rvNotaData(p);
+            if (d.items.length === 0 && d.ongkir === 0 && d.extra === 0) { alert('Nota masih kosong!'); return; }
+            kirimGambar(p, ambilPhone(), rvBuatTeksNota(p), btnId);
+        };
+    }
+    bungkus('sendActiveNotaWhatsApp', 'active-nota', 'nt-active-nota-wa', function () { return String(window.currentActiveCustomerPhone || '').replace(/^0/, '62'); });
+    bungkus('sendNotaWA', 'nota', 'nt-nota-wa', function () { return ''; });
+
+})();
+</script>
+<!-- ================= AKHIR APK VERSI 10 ================= -->
+
 </body>
-</html>
+</html>
