@@ -859,6 +859,20 @@
         #kr-root .kr-banner { background: var(--ad-soft); border: 1px solid var(--ad-softln); border-radius: 14px; padding: 10px 12px; font-size: 10px; line-height: 1.5; }
         #kr-root .kr-banner.w { background: var(--ad-warnbg); border-color: var(--ad-warnln); color: var(--ad-warn); }
         #kr-root .kr-banner.b { background: var(--ad-badbg); border-color: var(--ad-badln); color: var(--ad-bad); }
+        /* (12 Des 2026) Cek UID rider baru: tombol cek, hasil cek, saran UID kosong */
+        #kr-root .kr-uidrow { display: flex; gap: 6px; align-items: stretch; }
+        #kr-root .kr-uidrow .kr-in { flex: 1; min-width: 0; }
+        #kr-root .kr-uidrow .kr-btn { width: auto; flex: none; padding: 0 12px; }
+        #kr-root .kr-uidst { margin-top: 7px; border-radius: 11px; padding: 8px 10px; font-size: 11px; line-height: 1.5; font-weight: 700; display: flex; gap: 7px; align-items: flex-start; border: 1px solid var(--ad-ln); background: var(--ad-sf); color: var(--ad-mu); }
+        #kr-root .kr-uidst:empty { display: none; }
+        #kr-root .kr-uidst.ok { background: var(--ad-okbg); border-color: var(--ad-okln); color: var(--ad-ok); }
+        #kr-root .kr-uidst.w { background: var(--ad-warnbg); border-color: var(--ad-warnln); color: var(--ad-warn); }
+        #kr-root .kr-uidst.b { background: var(--ad-badbg); border-color: var(--ad-badln); color: var(--ad-bad); }
+        #kr-root .kr-uidst i { margin-top: 2px; }
+        #kr-root .kr-saran { margin-top: 9px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 10px; color: var(--ad-mu); font-weight: 700; }
+        #kr-root .kr-saran button { border: 1px solid var(--ad-softln); background: var(--ad-soft); color: var(--ad-acc); border-radius: 99px; padding: 4px 11px; font-size: 11px; font-weight: 900; cursor: pointer; }
+        #kr-root .kr-saran button.ac { background: transparent; border-color: var(--ad-ln); color: var(--ad-mu); padding: 4px 9px; }
+        #kr-root .kr-saran button:active { transform: scale(.95); }
         #kr-root .kr-list { display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow-y: auto; padding-right: 2px; }
         #kr-root .kr-list.kr-list-ulasan { max-height: none; overflow: visible; }   /* (16 Nov 2026) ulasan memanjang ke bawah, tidak menggantung */
         #kr-root .kr-kosong { font-size: 10px; color: var(--ad-mu); font-style: italic; text-align: center; padding: 14px; border: 1px dashed var(--ad-ln); border-radius: 12px; }
@@ -25157,6 +25171,8 @@
             let fotoBaru = null;           // base64 hasil kompres di form
             let ulasanCache = null;        // ulasan terbaru (dimuat hanya saat diminta)
             let loginCek = {};             // uid -> teks hasil cek login (1 read per klik)
+            let uidCek = null;             // (12 Des 2026) hasil cek UID terakhir di form rider baru: { uid, s, nama, ket }
+            let uidSaran = [];             // (12 Des 2026) 3 saran UID kosong yang sedang tampil
 
             function mulai() {
                 if (mulaiSudah) return;
@@ -25381,6 +25397,107 @@
                     <span class="kr-tgl-teks${ok ? '' : ' kosong'}">${esc(stD.teks)}</span></div>`;
             }
 
+
+            // ---------- (12 Des 2026) CEK UID RIDER BARU ----------
+            // UID yang sudah/pernah dipakai tidak boleh dipakai rider baru: riwayat order (users/<UID>/daily_orders)
+            // tetap tersimpan di bawah UID lama, jadi rider baru bisa melihat data rider yang sudah dikeluarkan.
+            // Lapis 1 (0 read): data yang sudah ada di aplikasi admin. Lapis 2 (5 read per cek): server.
+            const samaUid = (x, uid) => String(x || '').trim().toUpperCase() === uid;
+            function uidInfoLokal(uid) {
+                const a = daftarAktif().find(x => x.uid === uid);
+                if (a) return { s: 'aktif', nama: a.name || '' };
+                const m = master[uid];
+                if (m) return m.status === 'keluar' ? { s: 'pernah', nama: m.nama || '', keluar: m.keluar || '' } : { s: 'aktif', nama: m.nama || '' };
+                const sh = (Array.isArray(allShiftSchedules) ? allShiftSchedules : []).find(x => samaUid(x.uid, uid) || samaUid(x.id, uid));
+                if (sh) return { s: 'pernah', nama: sh.name || '' };
+                if (Object.keys(BITLY_LAMA).some(k => samaUid(k, uid)) || Object.keys(QRIS_LAMA.peta).some(k => samaUid(k, uid))) return { s: 'pernah', nama: '' };
+                if (qris && qris.rider && Object.keys(qris.rider).some(k => samaUid(k, uid))) return { s: 'pernah', nama: '' };
+                return null;
+            }
+            function buatSaranUid(n = 3) {
+                const pakai = new Set();
+                daftarAktif().forEach(x => pakai.add(x.uid));
+                Object.keys(master).forEach(k => pakai.add(String(k).toUpperCase()));
+                (Array.isArray(allShiftSchedules) ? allShiftSchedules : []).forEach(x => { pakai.add(String(x.uid || '').toUpperCase()); pakai.add(String(x.id || '').toUpperCase()); });
+                Object.keys(BITLY_LAMA).forEach(k => pakai.add(String(k).toUpperCase()));
+                Object.keys(QRIS_LAMA.peta).forEach(k => pakai.add(String(k).toUpperCase()));
+                if (qris && qris.rider) Object.keys(qris.rider).forEach(k => pakai.add(String(k).toUpperCase()));
+                const hasil = [];
+                const acak = new Uint16Array(400); crypto.getRandomValues(acak);
+                for (let i = 0; i < acak.length && hasil.length < n; i++) {
+                    const u = 'UID' + (100 + (acak[i] % 900));
+                    if (!pakai.has(u) && !hasil.includes(u)) hasil.push(u);
+                }
+                return hasil;
+            }
+            async function uidInfoServer(uid) {
+                const usersRef = (id) => doc(db, 'artifacts', P, 'users', id);
+                const tugas = [
+                    getDoc(usersRef(uid)),
+                    getDoc(pd('rider_arsip', uid)),
+                    getDoc(pd('rider_profiles', uid)),
+                    getDocs(query(collection(db, 'artifacts', P, 'users', uid, 'daily_orders'), limit(1)))
+                ];
+                const kecil = uid.toLowerCase();
+                if (kecil !== uid) tugas.push(getDoc(usersRef(kecil)));
+                const h = await Promise.allSettled(tugas);
+                const ambil = (i) => (h[i] && h[i].status === 'fulfilled') ? h[i].value : null;
+                const usr = ambil(0), arsip = ambil(1), prof = ambil(2), riw = ambil(3), usrKecil = ambil(4);
+                const ada = (snap) => !!(snap && typeof snap.exists === 'function' && snap.exists());
+                const namaDari = (snap, ...k) => { if (!ada(snap)) return ''; const d = snap.data() || {}; for (const x of k) if (typeof d[x] === 'string' && d[x].trim()) return d[x]; return ''; };
+                const dipakai = ada(usr) || ada(arsip) || ada(prof) || ada(usrKecil) || !!(riw && !riw.empty);
+                if (dipakai) {
+                    const nama = namaDari(arsip, 'nama') || namaDari(prof, 'name') || namaDari(usr, 'name') || namaDari(usrKecil, 'name');
+                    const keluar = namaDari(arsip, 'keluar_tgl') || namaDari(prof, 'tgl_keluar') || namaDari(usr, 'keluar_tgl');
+                    return { s: 'pernah', nama, keluar };
+                }
+                // Penentu utama: dokumen users/<UID> dan riwayat order-nya. Arsip & profil hanya pelengkap.
+                if (h[0].status === 'rejected' || h[3].status === 'rejected') return { s: 'gagal' };
+                return { s: 'ok' };
+            }
+            async function cekUidLengkap(uid) {
+                if (!uidSah(uid) || uid.length < 3) return { s: 'format' };
+                const lokal = uidInfoLokal(uid);
+                if (lokal) return lokal;
+                try { return await uidInfoServer(uid); } catch (e) { console.warn('[KR] cek uid', e); return { s: 'gagal' }; }
+            }
+            function teksHasilUid(uid, h) {
+                const siapa = h.nama ? ` (${esc(h.nama)}${h.keluar && tglSah(h.keluar) ? ', keluar ' + esc(tglTampil(h.keluar)) : ''})` : '';
+                if (h.s === 'ok') return { c: 'ok', i: 'fa-circle-check', t: `<b>${esc(uid)}</b> tersedia, bisa dipakai.` };
+                if (h.s === 'aktif') return { c: 'b', i: 'fa-circle-xmark', t: `<b>${esc(uid)}</b> sudah digunakan oleh rider${siapa}. Pilih UID lain.` };
+                if (h.s === 'pernah') return { c: 'w', i: 'fa-triangle-exclamation', t: `<b>${esc(uid)}</b> pernah digunakan${siapa}. Silakan pilih yang lain.` };
+                if (h.s === 'format') return { c: 'w', i: 'fa-pen', t: 'Isi UID dengan huruf/angka saja, minimal 3 karakter (contoh: UID512).' };
+                if (h.s === 'cek') return { c: '', i: 'fa-spinner fa-spin', t: `Mengecek <b>${esc(uid)}</b>…` };
+                return { c: 'b', i: 'fa-wifi', t: 'UID belum bisa dicek ke server (sinyal/koneksi). Coba tekan Cek UID lagi.' };
+            }
+            function tampilHasilUid(uid, h) {
+                const el = document.getElementById('kr-f-uidst');
+                if (!el) return;
+                if (!h) { el.className = 'kr-uidst'; el.innerHTML = ''; return; }
+                const x = teksHasilUid(uid, h);
+                el.className = 'kr-uidst' + (x.c ? ' ' + x.c : '');
+                el.innerHTML = `<i class="fa-solid ${x.i}"></i><span>${x.t}</span>`;
+            }
+            function tampilSaranUid() {
+                const el = document.getElementById('kr-f-saran');
+                if (!el) return;
+                el.innerHTML = '<span>Saran UID kosong:</span>' +
+                    uidSaran.map(u => `<button type="button" data-kr="saranuid" data-uid="${esc(u)}">${esc(u)}</button>`).join('') +
+                    '<button type="button" class="ac" data-kr="acaksaran" aria-label="Acak saran lagi" title="Acak saran lagi"><i class="fa-solid fa-rotate"></i></button>';
+            }
+            async function jalankanCekUid() {
+                const uIn = document.getElementById('kr-f-uid');
+                if (!uIn || v.uid) return;
+                const uid = String(uIn.value || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+                if (!masterSiap || !isBalancesLoaded) { tampilHasilUid(uid, null); return alertAman('Tunggu Sebentar', 'Data rider belum selesai dimuat. Coba lagi beberapa detik lagi.', 'info'); }
+                tampilHasilUid(uid, { s: 'cek' });
+                const h = await cekUidLengkap(uid);
+                const now = String((document.getElementById('kr-f-uid') || {}).value || '').trim().toUpperCase();
+                if (now !== uid) return;   // admin sudah mengetik UID lain saat pengecekan berjalan
+                uidCek = Object.assign({ uid }, h);
+                tampilHasilUid(uid, h);
+            }
+
             function renderForm(r) {
                 const edit = !!v.uid;
                 const uid = v.uid || '';
@@ -25397,9 +25514,14 @@
                     ${!edit && pf.dari ? `<div class="kr-banner"><i class="fa-solid fa-file-import" style="color:var(--ad-acc)"></i> Diisi dari pendaftaran: <b>${esc(pf.dari)}</b>. Periksa lagi sebelum disimpan.</div>` : ''}
                     <div class="kr-card"><div class="kr-step"><span class="kr-num">1</span><div style="flex:1;min-width:0">
                         <p class="kr-h">Data dasar</p>
+                        ${edit ? '' : `<div class="kr-fld"><label>UID login</label>
+                            <div class="kr-uidrow"><input id="kr-f-uid" class="kr-in" value="${esc(saranUid)}" placeholder="UID512" maxlength="20" autocapitalize="characters" autocomplete="off">
+                            <button type="button" class="kr-btn g" data-kr="cekuid"><i class="fa-solid fa-magnifying-glass"></i> Cek UID</button></div>
+                            <div id="kr-f-uidst" class="kr-uidst"></div>
+                            <div id="kr-f-saran" class="kr-saran"></div></div>`}
                         <div class="kr-two">
-                            <div class="kr-fld"><label>UID login</label><input id="kr-f-uid" class="kr-in" value="${esc(saranUid)}" placeholder="UID512" maxlength="20" ${edit ? 'readonly' : ''} autocapitalize="characters" autocomplete="off"></div>
-                            <div class="kr-fld"><label>Shift</label><select id="kr-f-shift" class="kr-in">
+                            ${edit ? `<div class="kr-fld"><label>UID login</label><input id="kr-f-uid" class="kr-in" value="${esc(saranUid)}" placeholder="UID512" maxlength="20" readonly autocapitalize="characters" autocomplete="off"></div>` : ''}
+                            <div class="kr-fld"${edit ? '' : ' style="grid-column:1/-1"'}><label>Shift</label><select id="kr-f-shift" class="kr-in">
                                 <option value="" ${!shift ? 'selected' : ''}>${edit ? 'Tidak diubah' : 'Atur nanti'}</option>
                                 <option value="pagi" ${shift === 'pagi' ? 'selected' : ''}>Fulltime · Pagi</option>
                                 <option value="siang" ${shift === 'siang' ? 'selected' : ''}>Fulltime · Siang</option>
@@ -25447,7 +25569,9 @@
                     const bersih = uIn.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '');
                     if (bersih !== uIn.value) uIn.value = bersih;
                     const em = document.getElementById('kr-f-email'); if (em) em.textContent = (bersih || 'uid…').toLowerCase() + '@projekgo.id';
+                    uidCek = null; tampilHasilUid(bersih, null);   // (12 Des 2026) UID berubah: hasil cek lama tidak berlaku
                 };
+                if (!edit) { uidCek = null; uidSaran = buatSaranUid(3); tampilSaranUid(); }
                 // Tampilkan foto lama (1 read, hanya saat edit)
                 if (edit) getDoc(pd('rider_profiles', uid)).then(s => {
                     const f = s.exists() ? s.data().foto_base64 : '';
@@ -25524,7 +25648,18 @@
                 if (!edit) {
                     if (!isBalancesLoaded) return alertAman('Tunggu Sebentar', 'Data saldo rider belum selesai dimuat. Coba lagi beberapa detik lagi.', 'info');
                     if (daftarAktif().some(x => x.uid === uid)) return alertAman('UID Sudah Dipakai', `UID <b>${esc(uid)}</b> sudah terdaftar sebagai rider aktif.`, 'warning');
-                    if (master[uid] && master[uid].status === 'keluar') return alertAman('Rider Lama', `UID <b>${esc(uid)}</b> milik rider yang sudah keluar (${esc(master[uid].nama || '')}). Buka tab "Keluar" lalu pilih "Aktifkan lagi".`, 'warning');
+                    if (master[uid] && master[uid].status === 'keluar') return alertAman('UID Pernah Digunakan', `UID <b>${esc(uid)}</b> pernah digunakan oleh rider yang sudah keluar (${esc(master[uid].nama || '')}). Silakan pilih UID lain.<br><br>Kalau yang kembali adalah rider itu sendiri, buka tab "Keluar" lalu pilih "Aktifkan lagi".`, 'warning');
+                    // (12 Des 2026) Cek UID lengkap (data lokal + server) sebelum menyimpan rider baru
+                    loader(true);
+                    const hUid = await cekUidLengkap(uid);
+                    loader(false);
+                    uidCek = Object.assign({ uid }, hUid);
+                    tampilHasilUid(uid, hUid);
+                    if (hUid.s !== 'ok') {
+                        const x = teksHasilUid(uid, hUid);
+                        const judul = { aktif: 'UID Sudah Digunakan', pernah: 'UID Pernah Digunakan', format: 'UID Belum Benar' }[hUid.s] || 'UID Belum Bisa Dicek';
+                        return alertAman(judul, x.t + (hUid.s === 'gagal' ? '' : '<br><br>Ketuk salah satu saran UID kosong di bawah kolom UID.'), hUid.s === 'gagal' ? 'error' : 'warning');
+                    }
                 }
 
                 loader(true);
@@ -26848,6 +26983,12 @@
                 else if (aksi === 'qris') { v = Object.assign(v, { hal: 'qris', cari: '' }); render(); window.scrollTo(0, 0); }
                 else if (aksi === 'ulasan') { v = Object.assign(v, { hal: 'ulasan', cari: '' }); render(); window.scrollTo(0, 0); if (ulasanCache === null && (v.ultab || 'ulasan') === 'ulasan') muatUlasan(); }
                 else if (aksi === 'simpan') simpanForm();
+                else if (aksi === 'cekuid') jalankanCekUid();
+                else if (aksi === 'saranuid' && uidSah(uid)) {
+                    const uIn = document.getElementById('kr-f-uid');
+                    if (uIn && !v.uid) { uIn.value = uid; if (typeof uIn.oninput === 'function') uIn.oninput(); jalankanCekUid(); }
+                }
+                else if (aksi === 'acaksaran') { uidSaran = buatSaranUid(3); tampilSaranUid(); }
                 else if (aksi === 'simpanqris') simpanQris();
                 else if (aksi === 'qup') unggahQris(String(t.dataset.no || ''));
                 else if (aksi === 'sinkron') sinkron();
