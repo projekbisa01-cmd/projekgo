@@ -2558,6 +2558,27 @@
         body.dark-mode .ka-maju { background: #111827; } body.dark-mode .ka-maju p { color: #D1D5DB; } body.dark-mode .ka-maju p b { color: #F9FAFB; }
         body.dark-mode .ka-bar { background: #1F2937; border-color: #374151; }
         body.dark-mode .ka-ajak { background: #3A2A0B; border-color: #7A5A16; color: #FDE68A; }
+        /* (12 Des 2026) Badge kelompok di bar atas, samping foto profil + penjelasan saat diketuk */
+        .ka-badge { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; padding: 5px 10px 5px 6px; border-radius: 13px; border: 1px solid; font: inherit; line-height: 1.15; text-align: left; cursor: pointer; pointer-events: auto; box-shadow: 0 2px 6px rgba(0,0,0,.08); }
+        .ka-badge[hidden] { display: none !important; }
+        .ka-badge img { width: 24px; height: 24px; object-fit: contain; flex: none; }
+        .ka-badge i { font-size: 16px; flex: none; }
+        .ka-badge span { min-width: 0; }
+        .ka-badge b { display: block; font-size: 12px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .ka-badge small { display: block; font-size: 10.5px; font-weight: 600; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .ka-badge.ka-u { background: #DCF5EA; color: #0B5A3C; border-color: #7FD3AE; }
+        .ka-badge.ka-c { background: #FDEBC8; color: #7A4A06; border-color: #F0B65A; }
+        .ka-badge.ka-p { background: #E7E5FB; color: #3A3191; border-color: #B3ADF0; }
+        .ka-badge:active { transform: scale(.97); }
+        @media (max-width: 330px) { .ka-badge small { display: none; } }
+        .ka-pop { position: fixed; inset: 0; z-index: 9990; display: flex; align-items: flex-end; justify-content: center; background: rgba(17,24,39,.45); padding: 16px; }
+        .ka-pop[hidden] { display: none !important; }
+        .ka-pop-isi { width: 100%; max-width: 420px; background: #fff; border-radius: 20px; padding: 18px 18px 16px; margin-bottom: env(safe-area-inset-bottom, 0); }
+        .ka-pop-isi h3 { margin: 0 0 6px; font-size: 17px; font-weight: 800; color: #111827; }
+        .ka-pop-isi p { margin: 0 0 10px; font-size: 14px; line-height: 1.55; color: #374151; }
+        .ka-pop-isi p b { color: #111827; }
+        .ka-pop-isi button { width: 100%; min-height: 46px; border: 0; border-radius: 13px; background: #EA580C; color: #fff; font-size: 15px; font-weight: 800; }
+        body.dark-mode .ka-pop-isi { background: #1F2937; } body.dark-mode .ka-pop-isi h3, body.dark-mode .ka-pop-isi p b { color: #F9FAFB; } body.dark-mode .ka-pop-isi p { color: #D1D5DB; }
     </style>
     <style id="rider-level-css">
         .lv-wrap { background: #fff; border: 1px solid #f3f4f6; border-radius: 16px; padding: 12px 0 12px; }
@@ -4872,6 +4893,11 @@
             <p>Izin Notifikasi <strong class="font-black">DIBLOKIR!</strong> Kamu beresiko melewatkan orderan. Buka Pengaturan Situs di browser kamu lalu izinkan Notifikasi.</p>
         </div>
 
+        <!-- (12 Des 2026) PENJELASAN BADGE KELOMPOK ANTREAN -->
+        <div id="ka-pop" class="ka-pop" hidden role="dialog" aria-modal="true" aria-labelledby="ka-pop-judul">
+            <div class="ka-pop-isi"><h3 id="ka-pop-judul"></h3><p id="ka-pop-teks"></p><button type="button" id="ka-pop-tutup">Mengerti</button></div>
+        </div>
+
         <!-- HALAMAN BERANDA -->
         <div id="page-home" class="page-container flex flex-col fixed inset-0 w-full h-[100dvh] overflow-hidden overscroll-none pointer-events-none z-10">
             <!-- (5 Des 2026) BERANDA BARU: bar atas = foto profil (kiri) + pil pendapatan & mata (kanan).
@@ -4886,6 +4912,8 @@
                         </button>
                         <span class="bb-rating"><i class="fa-solid fa-star" aria-hidden="true"></i><span id="home-rating-badge">0.0</span></span>
                     </div>
+                    <!-- (12 Des 2026) BADGE KELOMPOK ANTREAN (hanya saat fitur dinyalakan admin; diisi kaGambarBadge) -->
+                    <button type="button" id="ka-badge" class="ka-badge" hidden></button>
 
                     <!-- PIL PENDAPATAN + DROPDOWN RINGKASAN (fungsi lama, hanya pindah letak) -->
                     <div class="relative bb-pil-host pointer-events-auto">
@@ -19869,10 +19897,75 @@
 
           // Kartu level & cara naik di beranda. Semua isi dibuat lewat DOM/textContent.
           let kaNIni = null, kaNIniAt = 0;
+          // (12 Des 2026) Badge kelompok di bar atas (samping foto profil). Ketuk = penjelasan.
+          function kaLabel(ki) {
+              if (ki.kelompokKu === 'c') return { judul: 'Rider Cadangan', sub: 'Antrean Cadangan' };
+              if (ki.kelompokKu === 'p') return { judul: 'Rider Part-time', sub: 'Antrean Part-time' };
+              return { judul: ki.lvKu === 'baru' ? 'Rider Baru' : 'Rider Utama', sub: 'Antrean Utama' };
+          }
+          function kaGambarBadge(ki) {
+              const b = document.getElementById('ka-badge');
+              if (!b) return;
+              if (!ki) { if (!b.hidden) { b.hidden = true; b.replaceChildren(); b.dataset.kunci = ''; } return; }
+              const sumber = ki.lvKu && ki.lvKu !== 'baru' ? document.querySelector(`#lv-strip .lv-kartu[data-lv="${ki.lvKu}"] img`) : null;
+              const src = sumber && sumber.src ? sumber.src : '';
+              const kunci = ki.kelompokKu + '|' + ki.lvKu + '|' + src.length;
+              if (b.dataset.kunci === kunci && !b.hidden) return;
+              const L = kaLabel(ki);
+              const anak = [];
+              if (src) { const im = document.createElement('img'); im.src = src; im.alt = ''; anak.push(im); }
+              else { const i = document.createElement('i'); i.className = ki.lvKu === 'baru' ? 'fa-solid fa-seedling' : (ki.kelompokKu === 'p' ? 'fa-solid fa-clock' : 'fa-solid fa-medal'); i.setAttribute('aria-hidden', 'true'); anak.push(i); }
+              const t = document.createElement('span');
+              const j = document.createElement('b'); j.textContent = L.judul;
+              const sm = document.createElement('small'); sm.textContent = L.sub;
+              t.append(j, sm); anak.push(t);
+              b.replaceChildren(...anak);
+              b.className = 'ka-badge ka-' + ki.kelompokKu;
+              b.setAttribute('aria-label', `${L.judul}, ${L.sub}. Ketuk untuk penjelasan`);
+              b.dataset.kunci = kunci;
+              b.hidden = false;
+          }
+          function kaBukaPenjelasan() {
+              const ki = window.kaInfo();
+              const pop = document.getElementById('ka-pop');
+              if (!ki || !pop) return;
+              const B = window.lvBatas || { pendekar: 96, suhu: 130 };
+              if (typeof kaNIni !== 'number') { try { kaNIni = typeof window.lvHitungMingguIni === 'function' ? window.lvHitungMingguIni() : null; kaNIniAt = Date.now(); } catch (e) { kaNIni = null; } }
+              const n = typeof kaNIni === 'number' && kaNIni >= 0 ? kaNIni : null;
+              const tb = (x) => { const e = document.createElement('b'); e.textContent = x; return e; };
+              const p = document.getElementById('ka-pop-teks');
+              let judul;
+              p.replaceChildren();
+              if (ki.kelompokKu === 'c') {
+                  judul = 'Kamu di level rider cadangan';
+                  p.append('Jadi antrean kamu ada di ', tb('Antrean Cadangan'), `. Selesaikan minimal `, tb(B.pendekar + ' order'), ' minggu ini. Senin depan kamu otomatis pindah ke Antrean Utama.');
+                  if (n !== null) p.append(' Minggu ini sudah ', tb(n + ' order'), n < B.pendekar ? ` (${B.pendekar - n} lagi).` : '.');
+              } else if (ki.kelompokKu === 'p') {
+                  judul = 'Kamu rider part-time';
+                  p.append('Antrean kamu ada di ', tb('Antrean Part-time'), ', terpisah dari antrean rider fulltime.');
+              } else if (ki.lvKu === 'baru') {
+                  judul = 'Kamu rider baru';
+                  p.append('Selama minggu percobaan kamu ada di ', tb('Antrean Utama'), '. Mulai Senin, kelompokmu mengikuti jumlah order minggu ini: minimal ', tb(B.pendekar + ' order'), ' untuk tetap di Antrean Utama.');
+              } else {
+                  judul = 'Kamu di level rider utama';
+                  p.append('Antrean kamu ada di ', tb('Antrean Utama'), '. Pertahankan minimal ', tb(B.pendekar + ' order'), ' seminggu supaya Senin depan tetap di Antrean Utama.');
+                  if (n !== null) p.append(' Minggu ini sudah ', tb(n + ' order'), '.');
+              }
+              document.getElementById('ka-pop-judul').textContent = judul;
+              pop.hidden = false;
+              const tutup = document.getElementById('ka-pop-tutup'); if (tutup) tutup.focus();
+          }
+          document.addEventListener('click', (e) => {
+              if (e.target.closest('#ka-badge')) { e.stopPropagation(); kaBukaPenjelasan(); return; }
+              const pop = document.getElementById('ka-pop');
+              if (pop && !pop.hidden && (e.target.closest('#ka-pop-tutup') || e.target === pop)) pop.hidden = true;
+          });
+
           window.kaGambarKartu = (paksa) => {
+              const ki = window.kaInfo();
+              kaGambarBadge(ki);
               const box = document.getElementById('ka-kartu');
               if (!box) return;
-              const ki = window.kaInfo();
               if (!ki) { if (!box.hidden) { box.hidden = true; box.replaceChildren(); } return; }
               if (paksa || Date.now() - kaNIniAt > 60 * 1000) {
                   try { kaNIni = typeof window.lvHitungMingguIni === 'function' ? window.lvHitungMingguIni() : null; } catch (e) { kaNIni = null; }
