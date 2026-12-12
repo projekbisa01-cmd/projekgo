@@ -25403,16 +25403,19 @@
             // tetap tersimpan di bawah UID lama, jadi rider baru bisa melihat data rider yang sudah dikeluarkan.
             // Lapis 1 (0 read): data yang sudah ada di aplikasi admin. Lapis 2 (5 read per cek): server.
             const samaUid = (x, uid) => String(x || '').trim().toUpperCase() === uid;
+            // (12 Des 2026, revisi) Akun login Firebase Auth boleh dibuat lebih dulu. Rider baru yang sudah sempat
+            // login meninggalkan jejak ringan (status_rider_aktif, users/<UID>, rider_profiles) tanpa saldo — itu BUKAN
+            // tanda UID bekas. UID dianggap bekas hanya bila ada tanda kuat: tercatat keluar, arsip, atau riwayat order.
             function uidInfoLokal(uid) {
-                const a = daftarAktif().find(x => x.uid === uid);
-                if (a) return { s: 'aktif', nama: a.name || '' };
                 const m = master[uid];
-                if (m) return m.status === 'keluar' ? { s: 'pernah', nama: m.nama || '', keluar: m.keluar || '' } : { s: 'aktif', nama: m.nama || '' };
-                const sh = (Array.isArray(allShiftSchedules) ? allShiftSchedules : []).find(x => samaUid(x.uid, uid) || samaUid(x.id, uid));
-                if (sh) return { s: 'pernah', nama: sh.name || '' };
-                if (Object.keys(BITLY_LAMA).some(k => samaUid(k, uid)) || Object.keys(QRIS_LAMA.peta).some(k => samaUid(k, uid))) return { s: 'pernah', nama: '' };
-                if (qris && qris.rider && Object.keys(qris.rider).some(k => samaUid(k, uid))) return { s: 'pernah', nama: '' };
-                return null;
+                if (m && m.status === 'keluar') return { s: 'pernah', nama: m.nama || '', keluar: m.keluar || '', alasan: 'tercatat sebagai rider keluar' };
+                if (m) return { s: 'aktif', nama: m.nama || '' };
+                const bal = (Array.isArray(allRiderBalances) ? allRiderBalances : []).find(x => samaUid(x.id, uid));
+                if (bal) return { s: 'aktif', nama: bal.name || '' };
+                if (Object.keys(BITLY_LAMA).some(k => samaUid(k, uid)) || Object.keys(QRIS_LAMA.peta).some(k => samaUid(k, uid))) return { s: 'pernah', nama: '', alasan: 'UID rider lama ProjekGo' };
+                const login = (Array.isArray(allRiders) ? allRiders : []).some(x => samaUid(x.uid, uid));
+                const shf = (Array.isArray(allShiftSchedules) ? allShiftSchedules : []).some(x => samaUid(x.uid, uid) || samaUid(x.id, uid));
+                return { s: null, akunAda: login || shf };
             }
             function buatSaranUid(n = 3) {
                 const pakai = new Set();
@@ -25444,28 +25447,41 @@
                 const ambil = (i) => (h[i] && h[i].status === 'fulfilled') ? h[i].value : null;
                 const usr = ambil(0), arsip = ambil(1), prof = ambil(2), riw = ambil(3), usrKecil = ambil(4);
                 const ada = (snap) => !!(snap && typeof snap.exists === 'function' && snap.exists());
-                const namaDari = (snap, ...k) => { if (!ada(snap)) return ''; const d = snap.data() || {}; for (const x of k) if (typeof d[x] === 'string' && d[x].trim()) return d[x]; return ''; };
-                const dipakai = ada(usr) || ada(arsip) || ada(prof) || ada(usrKecil) || !!(riw && !riw.empty);
-                if (dipakai) {
+                const isi = (snap) => ada(snap) ? (snap.data() || {}) : {};
+                const namaDari = (snap, ...k) => { const d = isi(snap); for (const x of k) if (typeof d[x] === 'string' && d[x].trim()) return d[x]; return ''; };
+                const tandaKeluar = (snap) => { if (!ada(snap)) return false; const d = isi(snap); return d.status === 'keluar' || d.is_active === false || !!d.keluar_tgl || !!d.tgl_keluar; };
+                // Tanda kuat = UID bekas rider lain
+                const alasan = [];
+                if (riw && !riw.empty) alasan.push('punya riwayat order');
+                if (ada(arsip)) alasan.push('ada arsip rider keluar');
+                if (tandaKeluar(prof) || tandaKeluar(usr) || tandaKeluar(usrKecil)) alasan.push('tercatat sebagai rider keluar');
+                if (alasan.length) {
                     const nama = namaDari(arsip, 'nama') || namaDari(prof, 'name') || namaDari(usr, 'name') || namaDari(usrKecil, 'name');
                     const keluar = namaDari(arsip, 'keluar_tgl') || namaDari(prof, 'tgl_keluar') || namaDari(usr, 'keluar_tgl');
-                    return { s: 'pernah', nama, keluar };
+                    return { s: 'pernah', nama, keluar, alasan: alasan.join(', ') };
                 }
-                // Penentu utama: dokumen users/<UID> dan riwayat order-nya. Arsip & profil hanya pelengkap.
-                if (h[0].status === 'rejected' || h[3].status === 'rejected') return { s: 'gagal' };
-                return { s: 'ok' };
+                // Penentu: riwayat order, arsip, dan dokumen users. Profil hanya pelengkap.
+                if (h[0].status === 'rejected' || h[1].status === 'rejected' || h[3].status === 'rejected') return { s: 'gagal' };
+                // Tanda ringan (akun login baru yang sudah sempat login) tidak menghalangi
+                return { s: 'ok', akunAda: ada(usr) || ada(usrKecil) || ada(prof) };
             }
             async function cekUidLengkap(uid) {
                 if (!uidSah(uid) || uid.length < 3) return { s: 'format' };
                 const lokal = uidInfoLokal(uid);
-                if (lokal) return lokal;
-                try { return await uidInfoServer(uid); } catch (e) { console.warn('[KR] cek uid', e); return { s: 'gagal' }; }
+                if (lokal.s) return lokal;
+                try {
+                    const h = await uidInfoServer(uid);
+                    if (h.s === 'ok' && lokal.akunAda) h.akunAda = true;
+                    return h;
+                } catch (e) { console.warn('[KR] cek uid', e); return { s: 'gagal' }; }
             }
             function teksHasilUid(uid, h) {
                 const siapa = h.nama ? ` (${esc(h.nama)}${h.keluar && tglSah(h.keluar) ? ', keluar ' + esc(tglTampil(h.keluar)) : ''})` : '';
-                if (h.s === 'ok') return { c: 'ok', i: 'fa-circle-check', t: `<b>${esc(uid)}</b> tersedia, bisa dipakai.` };
+                if (h.s === 'ok') return { c: 'ok', i: 'fa-circle-check', t: h.akunAda
+                    ? `<b>${esc(uid)}</b> bisa dipakai. Akun login-nya sudah ada, tapi belum terdaftar sebagai rider.`
+                    : `<b>${esc(uid)}</b> tersedia, bisa dipakai.` };
                 if (h.s === 'aktif') return { c: 'b', i: 'fa-circle-xmark', t: `<b>${esc(uid)}</b> sudah digunakan oleh rider${siapa}. Pilih UID lain.` };
-                if (h.s === 'pernah') return { c: 'w', i: 'fa-triangle-exclamation', t: `<b>${esc(uid)}</b> pernah digunakan${siapa}. Silakan pilih yang lain.` };
+                if (h.s === 'pernah') return { c: 'w', i: 'fa-triangle-exclamation', t: `<b>${esc(uid)}</b> pernah digunakan${siapa}${h.alasan ? ' · ' + esc(h.alasan) : ''}. Silakan pilih yang lain.` };
                 if (h.s === 'format') return { c: 'w', i: 'fa-pen', t: 'Isi UID dengan huruf/angka saja, minimal 3 karakter (contoh: UID512).' };
                 if (h.s === 'cek') return { c: '', i: 'fa-spinner fa-spin', t: `Mengecek <b>${esc(uid)}</b>…` };
                 return { c: 'b', i: 'fa-wifi', t: 'UID belum bisa dicek ke server (sinyal/koneksi). Coba tekan Cek UID lagi.' };
@@ -25647,7 +25663,10 @@
 
                 if (!edit) {
                     if (!isBalancesLoaded) return alertAman('Tunggu Sebentar', 'Data saldo rider belum selesai dimuat. Coba lagi beberapa detik lagi.', 'info');
-                    if (daftarAktif().some(x => x.uid === uid)) return alertAman('UID Sudah Dipakai', `UID <b>${esc(uid)}</b> sudah terdaftar sebagai rider aktif.`, 'warning');
+                    // (12 Des 2026, revisi) yang ditolak hanya rider yang benar-benar terdaftar (ada di data rider / punya saldo);
+                    // akun login yang dibuat lebih dulu di Firebase Auth dan sudah sempat login tetap boleh didaftarkan
+                    const lokalUid = uidInfoLokal(uid);
+                    if (lokalUid.s === 'aktif') return alertAman('UID Sudah Dipakai', `UID <b>${esc(uid)}</b> sudah terdaftar sebagai rider aktif${lokalUid.nama ? ' (' + esc(lokalUid.nama) + ')' : ''}.`, 'warning');
                     if (master[uid] && master[uid].status === 'keluar') return alertAman('UID Pernah Digunakan', `UID <b>${esc(uid)}</b> pernah digunakan oleh rider yang sudah keluar (${esc(master[uid].nama || '')}). Silakan pilih UID lain.<br><br>Kalau yang kembali adalah rider itu sendiri, buka tab "Keluar" lalu pilih "Aktifkan lagi".`, 'warning');
                     // (12 Des 2026) Cek UID lengkap (data lokal + server) sebelum menyimpan rider baru
                     loader(true);
