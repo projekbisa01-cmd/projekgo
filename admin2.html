@@ -12067,9 +12067,14 @@
         // Kalau rules Firestore belum mengizinkan kolom nama, dicoba ulang SEKALI tanpa nama supaya
         // histori ongkir tetap tercatat seperti dulu.
         let _histNamaDitolak = false;
+        // (7 Des 2026) Histori ongkir kini dicatat SERVER (Cloud Function catatOngkirSelesai) saat order SELESAI,
+        // memakai ongkir terakhir sesudah diedit. Saat Kirim, admin tidak lagi mencatat (kode lama di bawah tetap
+        // disimpan sebagai cadangan: ubah ke false kalau fungsi server dimatikan).
+        window.ONGKIR_DARI_SERVER = true;
         window.catatOngkirPelangganDx = (phoneRaw, feeReal, namaPelanggan) => {
             if (_histOngkirMati) return;
             const nomor = window.nomorWaNormalDx(phoneRaw);
+            if (window.ONGKIR_DARI_SERVER === true) { if (nomor) _histOngkirCache.delete(nomor); return; }
             const fee = Math.round(Number(feeReal));
             if (!nomor || !Number.isFinite(fee) || fee < 1000 || fee > 1000000) return;
             const nama = (typeof window.namaSahDx === 'function') ? window.namaSahDx(namaPelanggan) : String(namaPelanggan || '').replace(/\s+/g, ' ').trim().slice(0, 60);
@@ -12097,6 +12102,15 @@
                     if (e && e.code === 'permission-denied') _histOngkirMati = true;
                     console.warn('[Ongkir] Gagal mencatat histori ongkir:', e);
                 });
+        };
+
+        // (7 Des 2026) Order selesai / keluar dari daftar aktif: histori ongkir nomor itu dibaca ulang saat dibutuhkan
+        // (server baru saja mencatatnya). Hanya menghapus salinan di memori HP ini, 0 read.
+        window.dxLupakanHistOngkir = (phoneRaw) => {
+            const nomor = window.nomorWaNormalDx(phoneRaw);
+            if (!nomor) return;
+            _histOngkirCache.delete(nomor);
+            setTimeout(() => _histOngkirCache.delete(nomor), 6000);   // server butuh beberapa detik untuk mencatat
         };
 
         // Dipanggil setelah form dikosongkan
@@ -13100,6 +13114,7 @@
                     if (change.type === 'removed') {
                         const orderData = change.doc.data();
                         if (orderData && orderData.antar_id && typeof window.akOrderHilang === 'function') window.akOrderHilang(change.doc.id, orderData);   // ANTAR HEMAT
+                        try { if (orderData && typeof window.dxLupakanHistOngkir === 'function') window.dxLupakanHistOngkir(orderData.customer_phone); } catch (e) {}   // (7 Des 2026) histori ongkir dari server
                         // Jika orderan tadinya ditugaskan/diproses lalu hilang dari radar aktif
                         // Kemungkinan besar orderan tersebut statusnya menjadi 'completed'
                         if (orderData.status === 'processing' || orderData.status === 'assigned') {
