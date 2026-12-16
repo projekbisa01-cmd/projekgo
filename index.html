@@ -6628,7 +6628,14 @@
                             <span class="rv-tp-ikon" style="width: 40px; height: 40px;"><i class="fa-solid fa-piggy-bank"></i></span>
                         </div>
                         <h2 id="tabungan-saldo" class="rv-ko-angka" style="font-size: 40px;">Memuat...</h2>
+                        <div class="rv-kaca"><span>Saldo kredit</span><b id="ta-saldo">Memuat...</b></div>
                         <div class="rv-kaca"><span>Transaksi terakhir</span><b id="rv-tbk-terakhir">-</b></div>
+                    </div>
+                    <!-- (16 Des 2026) pengajuan nabung / ambil: logika di blok NABUNG DAN AMBIL TABUNGAN PRIBADI di akhir file -->
+                    <div id="ta-status" class="ta-kartu" role="status" hidden></div>
+                    <div class="ta-tombol">
+                        <button type="button" class="ta-gelap" id="ta-btn-nabung" disabled><i class="fa-solid fa-arrow-up"></i> Nabung</button>
+                        <button type="button" class="ta-garis" id="ta-btn-ambil" disabled><i class="fa-solid fa-arrow-down"></i> Ambil</button>
                     </div>
                     <p class="rv-foot">Data tersinkron otomatis dengan admin</p>
 
@@ -17641,6 +17648,7 @@
                   const uid = window.getRiderUid();
                   if (uid) window.startTabunganListener(uid);
               }
+              if (typeof window.taMulai === 'function') window.taMulai();   // (16 Des 2026) status pengajuan nabung / ambil
           };
 
           window.startTabunganListener = (uid) => {
@@ -17665,13 +17673,15 @@
                   if (docSnap.exists()) {
                       const data = docSnap.data();
                       const saldo = data.saldo || data.balance || 0; // Tambahan opsi fallback 'balance'
+                      window._tabPribadi = { saldo: parseInt(saldo, 10) || 0 };
                       if(saldoEl) saldoEl.innerText = `Rp ${saldo.toLocaleString('id-ID')}`;
 
                       let logs = data.edit_logs || data.riwayat || []; // Tambahan opsi fallback 'riwayat'
                       // Sort descending by time
                       logs.sort((a, b) => {
-                          const timeA = a.timestamp?.seconds || a.timestamp || 0;
-                          const timeB = b.timestamp?.seconds || b.timestamp || 0;
+                          // (16 Des 2026) catatan dari admin / server memakai kolom "time" (ms); dulu tanggalnya tampil "-"
+                          const timeA = Number(a.time) || a.timestamp?.seconds * 1000 || a.timestamp || 0;
+                          const timeB = Number(b.time) || b.timestamp?.seconds * 1000 || b.timestamp || 0;
                           return timeB - timeA;
                       });
 
@@ -17681,8 +17691,8 @@
                           let html = '';
                           logs.forEach(log => {
                               let dateFormatted = "-";
-                              if (log.timestamp && log.timestamp.seconds) {
-                                  const d = new Date(log.timestamp.seconds * 1000);
+                              if (Number(log.time) || (log.timestamp && log.timestamp.seconds)) {
+                                  const d = new Date(Number(log.time) || log.timestamp.seconds * 1000);
                                   dateFormatted = d.toLocaleDateString('id-ID', {day: 'numeric', month: 'short', year: 'numeric'}) + ' ' + d.toLocaleTimeString('id-ID', {hour: '2-digit', minute:'2-digit'}) + ' WIB';
                               } else if (log.timestamp) {
                                   try {
@@ -17694,7 +17704,7 @@
                               const action = log.action || log.type || 'Setor';
                               const actionLower = String(action).toLowerCase();
                               // Jika mengandung kata tarik atau keluar, maka anggap Tarik (-)
-                              const isTarik = actionLower.includes('tarik') || actionLower.includes('keluar') || actionLower.includes('minus');
+                              const isTarik = actionLower.includes('tarik') || actionLower.includes('ambil') || actionLower.includes('keluar') || actionLower.includes('minus');
                               const isSetor = !isTarik; 
                               const nominal = Number(log.nominal || log.amount || 0);
                               
@@ -17722,6 +17732,7 @@
                           if(historyContainer) historyContainer.innerHTML = '<div class="rv-rw">' + html + '</div>';
                       }
                   } else {
+                      window._tabPribadi = { saldo: 0 };
                       if(saldoEl) saldoEl.innerText = "Rp 0";
                       if(historyContainer) historyContainer.innerHTML = rvKosongT('Belum ada data tabungan');
                   }
@@ -21761,7 +21772,7 @@
 
           const ubahLogSistem = (data) => ({
               type: 'sistem',
-              action: data.type === 'tabungan_lebaran' ? 'Tabungan Lebaran' : (data.type || 'Potongan'),
+              action: data.type === 'tabungan_lebaran' ? 'Tabungan Lebaran' : (data.type === 'nabung_tabungan' ? 'Pindah ke Tabungan' : (data.type || 'Potongan')),
               desc: data.desc || data.keterangan || 'Potongan Otomatis Sistem',
               amount: Number(data.amount || data.nominal || 0) || 0,
               time: keMilidetik(data.created_at) || keMilidetik(data.timestamp)
@@ -33678,6 +33689,218 @@ window.PembuatQR = PembuatQR;
         if (typeof window.openWaSelector === 'function') window.openWaSelector(WA_ADMIN, teks);
         else window.open('https://wa.me/' + WA_ADMIN + '?text=' + encodeURIComponent(teks), '_blank', 'noopener');
     });
+})();
+</script>
+<!-- ===================== NABUNG DAN AMBIL TABUNGAN PRIBADI (TAHAP 2, 16 Des 2026) =====================
+     Rider mengajukan dari halaman Tabungan Ku. Uang baru berpindah setelah admin ACC (fungsi server prosesAjuanTabungan).
+     Satu pengajuan dalam satu waktu, tidak bisa dibatalkan. Batas dijaga tiga lapis: form ini, Rules, dan server.
+     Biaya: 1 read saat halaman Tabungan dibuka + 1 read tiap status berubah. Pemantauan berhenti saat halaman ditinggal. -->
+<style>
+    .ta-tombol { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .ta-tombol button { height: 54px; border-radius: 16px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 14px; font-weight: 800; }
+    .ta-tombol .ta-gelap { background: var(--rv-on-bg); color: var(--rv-on-ink); }
+    .ta-tombol .ta-garis { background: var(--rv-surface); color: var(--rv-ink); border: 1px solid var(--rv-line2); }
+    .ta-tombol button:disabled { opacity: .45; }
+    .ta-kartu { border-radius: 18px; padding: 14px; background: var(--rv-soft); border: 1px solid var(--rv-soft-line); color: var(--rv-soft-ink); }
+    .ta-kartu[hidden] { display: none; }
+    .ta-kartu.ta-ok { background: var(--rv-ok-bg); border-color: transparent; color: var(--rv-ok-ink); }
+    .ta-kartu.ta-tolak { background: var(--rv-surface); border-color: var(--rv-line2); color: var(--rv-ink); }
+    .ta-kartu b.ta-jd { display: block; font-size: 14px; font-weight: 800; }
+    .ta-kartu .ta-brs { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-top: 6px; font-size: 13px; font-weight: 700; }
+    .ta-kartu .ta-brs strong { font-size: 20px; font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .ta-kartu p { margin: 8px 0 0; font-size: 13px; font-weight: 600; line-height: 1.5; }
+    .ta-lapis { position: fixed; inset: 0; z-index: 2147481000; background: rgba(28,25,23,.6); display: flex; align-items: flex-end; justify-content: center; font-family: 'Plus Jakarta Sans', system-ui, sans-serif; }
+    .ta-lapis[hidden] { display: none; }
+    .ta-sheet { width: 100%; max-width: 28rem; max-height: 94vh; overflow-y: auto; box-sizing: border-box; border-radius: 28px 28px 0 0; padding: 14px 16px calc(20px + env(safe-area-inset-bottom, 0px)); background: linear-gradient(135deg, #ff8c00 0%, #ffb24d 100%); color: #1c1917; display: flex; flex-direction: column; gap: 12px; font-variant-numeric: tabular-nums; }
+    .ta-kepala { display: flex; align-items: center; gap: 12px; }
+    .ta-kepala > div { flex: 1; min-width: 0; }
+    .ta-kepala h2 { margin: 0; font-size: 18px; font-weight: 800; line-height: 1.15; color: #1c1917; }
+    .ta-kepala p { margin: 3px 0 0; font-size: 12px; font-weight: 700; color: #44403c; }
+    .ta-kotak { background: #ffffff; border-radius: 18px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .ta-kotak[hidden] { display: none; }
+    .ta-kotak label, .ta-kotak h3 { margin: 0; font-size: 13px; font-weight: 800; color: #1c1917; }
+    .ta-isi { display: flex; align-items: center; gap: 8px; border: 2px solid #1c1917; border-radius: 14px; padding: 0 14px; height: 56px; font-size: 18px; font-weight: 800; color: #57534e; }
+    .ta-isi input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit; font-size: 26px; color: #1c1917; }
+    .ta-cepat { display: flex; gap: 8px; }
+    .ta-cepat button { flex: 1; height: 44px; border-radius: 12px; font-size: 13px; font-weight: 800; background: #ffffff; color: #1c1917; border: 1px solid #d6d3d1; }
+    .ta-cepat button.ta-on { background: #1c1917; color: #ffffff; border-color: #1c1917; }
+    .ta-kotak .ta-ket { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.45; color: #57534e; }
+    .ta-kotak .ta-ket.ta-salah { color: #b91c1c; font-weight: 700; }
+    .ta-hit { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; font-weight: 600; color: #57534e; }
+    .ta-hit b { font-weight: 800; color: #1c1917; white-space: nowrap; }
+    .ta-rek b { display: block; font-size: 18px; font-weight: 800; overflow-wrap: anywhere; }
+    .ta-rek span { display: block; margin-top: 2px; font-size: 13px; font-weight: 600; color: #57534e; }
+    .ta-ingat { margin: 0; padding-top: 10px; border-top: 1px solid #e7e5e4; font-size: 13px; font-weight: 700; line-height: 1.5; color: #9a3412; }
+    .ta-kirim { min-height: 56px; border: 0; border-radius: 16px; background: #1c1917; color: #ffffff; font: inherit; font-size: 16px; font-weight: 800; }
+    .ta-kirim:disabled { background: #57534e; color: #e7e5e4; }
+</style>
+<div id="ta-lapis" class="ta-lapis" hidden>
+    <section class="ta-sheet" role="dialog" aria-modal="true" aria-labelledby="ta-judul">
+        <div class="ta-kepala">
+            <span class="rv-tp-ikon" id="ta-ikon"><i class="fa-solid fa-arrow-up"></i></span>
+            <div><h2 id="ta-judul"></h2><p id="ta-sub"></p></div>
+            <button type="button" class="rv-tp-tutup" id="ta-tutup" aria-label="Tutup"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <div class="ta-kotak">
+            <label for="ta-nominal" id="ta-tanya"></label>
+            <div class="ta-isi"><span>Rp</span><input id="ta-nominal" type="text" inputmode="numeric" autocomplete="off" placeholder="0" maxlength="10"></div>
+            <div class="ta-cepat" id="ta-cepat"></div>
+            <p class="ta-ket" id="ta-ket" role="status"></p>
+        </div>
+        <div class="ta-kotak ta-rek" id="ta-rek" hidden>
+            <h3>Ditransfer ke rekeningmu</h3>
+            <div><b id="ta-rnama"></b><span id="ta-rno"></span></div>
+        </div>
+        <div class="ta-kotak">
+            <div id="ta-hitung" style="display:flex;flex-direction:column;gap:6px"></div>
+            <p class="ta-ingat">Cek nominalnya dulu. Setelah dikirim, pengajuan tidak bisa dibatalkan.</p>
+        </div>
+        <button type="button" class="ta-kirim" id="ta-kirim" disabled></button>
+    </section>
+</div>
+<script>
+(function tabunganPribadiAjuan() {
+    var SISA_MIN = 20000, MIN = 1000, MAKS = 10000000;   // sama dengan Rules & server
+    var $t = function (id) { return document.getElementById(id); };
+    var rp = function (n) { return (n < 0 ? '-Rp ' : 'Rp ') + Math.abs(Math.round(n)).toLocaleString('id-ID'); };
+    var FS = 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+    var ajuan = null, siap = false, gagal = false, henti = null, pantauUid = '', jenis = 'nabung', sibuk = false, jam = null, tandaLama = '';
+
+    function saldoKredit() { var d = window.walletDocTerakhir; return d ? (parseInt(d.saldo || d.balance || 0, 10) || 0) : null; }
+    function tabungan() { return window._tabPribadi && typeof window._tabPribadi.saldo === 'number' ? window._tabPribadi.saldo : null; }
+    function rekening() { var d = window._profilRiderData; return d && d.bank_name === 'BCA' && d.bank_account && d.bank_account_name ? { nama: String(d.bank_account_name), no: String(d.bank_account) } : null; }
+    function ms(v) { return v && typeof v.toMillis === 'function' ? v.toMillis() : 0; }
+    function waktu(v) {
+        var t = ms(v) || Date.now(), o = { timeZone: 'Asia/Jakarta' }, hari = function (x) { return new Date(x).toLocaleDateString('en-CA', o); };
+        var j = new Date(t).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' });
+        return hari(t) === hari(Date.now()) ? 'hari ini ' + j : new Date(t).toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short' }) + ' ' + j;
+    }
+    var NAMA = { nabung: 'Nabung dari saldo', ambil: 'Ambil tabungan' };
+
+    // ---------- halaman ----------
+    function gambar() {
+        var el = $t('ta-status'); if (!el) return;
+        var menunggu = !!(ajuan && ajuan.status === 'menunggu'), s = saldoKredit();
+        var sk = $t('ta-saldo'); if (sk) sk.textContent = s === null ? 'Memuat...' : rp(s);
+        $t('ta-btn-nabung').disabled = $t('ta-btn-ambil').disabled = !siap || menunggu;
+        el.textContent = ''; el.hidden = true; el.className = 'ta-kartu';
+        if (gagal) { el.hidden = false; el.textContent = 'Status pengajuan gagal dimuat. Periksa internet, lalu buka ulang halaman ini.'; return; }
+        if (!ajuan || !NAMA[ajuan.jenis]) return;
+        var umur = Date.now() - ms(ajuan.diproses_at);
+        if (!menunggu && !(ajuan.status === 'ditolak' ? umur < 3 * 864e5 : (ajuan.status === 'selesai' && umur < 864e5))) return;
+        var judul = document.createElement('b'), brs = document.createElement('div'), kiri = document.createElement('span'), kanan = document.createElement('strong'), p = document.createElement('p');
+        judul.className = 'ta-jd'; brs.className = 'ta-brs';
+        kanan.textContent = rp(Number(ajuan.nominal) || 0);
+        if (menunggu) {
+            judul.textContent = 'Menunggu ACC admin';
+            kiri.textContent = NAMA[ajuan.jenis] + ', ' + waktu(ajuan.diajukan_at);
+            p.textContent = (ajuan.jenis === 'nabung' ? 'Saldo kredit dipotong setelah admin ACC.' : 'Uang ditransfer ke rekening BCA kamu setelah admin ACC.') + ' Kamu bisa mengajukan lagi setelah yang ini selesai.';
+        } else if (ajuan.status === 'ditolak') {
+            el.classList.add('ta-tolak'); judul.textContent = 'Pengajuan ditolak admin';
+            kiri.textContent = NAMA[ajuan.jenis] + ', ' + waktu(ajuan.diproses_at);
+            p.textContent = 'Alasan: ' + String(ajuan.alasan || '-') + '. Uang kamu tidak berubah, dan kamu bisa mengajukan lagi.';
+        } else {
+            el.classList.add('ta-ok'); judul.textContent = ajuan.jenis === 'nabung' ? 'Nabung berhasil' : 'Tabungan sudah ditransfer';
+            kiri.textContent = NAMA[ajuan.jenis] + ', ' + waktu(ajuan.diproses_at);
+            p.textContent = ajuan.jenis === 'nabung' ? 'Saldo kredit sudah dipindah ke tabunganmu.' : 'Cek rekening BCA kamu ya.';
+        }
+        brs.appendChild(kiri); brs.appendChild(kanan); el.appendChild(judul); el.appendChild(brs); el.appendChild(p); el.hidden = false;
+    }
+
+    // ---------- form ----------
+    function batas() { return jenis === 'nabung' ? Math.max(0, (saldoKredit() || 0) - SISA_MIN) : (tabungan() || 0); }
+    function nilai() { return parseInt(String($t('ta-nominal').value).replace(/\D/g, ''), 10) || 0; }
+    function isiNominal(n) { $t('ta-nominal').value = n ? n.toLocaleString('id-ID') : ''; hitung(); }
+    function hitung() {
+        var n = nilai(), s = saldoKredit(), t = tabungan(), m = Math.min(batas(), MAKS), ket = $t('ta-ket'), salah = '', r = rekening();
+        if (s === null || t === null) salah = 'Saldo belum selesai dimuat. Tunggu sebentar.';
+        else if (jenis === 'ambil' && !r) salah = 'Isi dulu rekening BCA kamu di Profil.';
+        else if (m < MIN) salah = jenis === 'nabung' ? 'Saldo kredit kamu ' + rp(s) + '. Belum bisa nabung, karena harus tersisa minimal ' + rp(SISA_MIN) + '.' : 'Tabungan kamu masih ' + rp(t) + '.';
+        else if (n && n < MIN) salah = 'Paling sedikit ' + rp(MIN) + '.';
+        else if (n > m) salah = 'Terlalu besar. Paling banyak ' + rp(m) + '.';
+        ket.className = 'ta-ket' + (salah ? ' ta-salah' : '');
+        ket.textContent = salah || (jenis === 'nabung' ? 'Paling banyak ' + rp(m) + ', karena saldo kredit harus tersisa minimal ' + rp(SISA_MIN) + '.' : 'Tabungan kamu ' + rp(t) + '.');
+        var baris = jenis === 'nabung'
+            ? [['Saldo kredit sekarang', rp(s || 0)], ['Saldo kredit nanti', rp((s || 0) - (salah ? 0 : n))], ['Tabungan nanti', rp((t || 0) + (salah ? 0 : n))]]
+            : [['Tabungan sekarang', rp(t || 0)], ['Sisa tabungan nanti', rp((t || 0) - (salah ? 0 : n))]];
+        var h = $t('ta-hitung'); h.textContent = '';
+        baris.forEach(function (x) { var d = document.createElement('div'), a = document.createElement('span'), b = document.createElement('b'); d.className = 'ta-hit'; a.textContent = x[0]; b.textContent = x[1]; d.appendChild(a); d.appendChild(b); h.appendChild(d); });
+        document.querySelectorAll('#ta-cepat button').forEach(function (b) { var v = Number(b.dataset.n) || m; b.classList.toggle('ta-on', n > 0 && v === n); b.disabled = v > m || m < MIN; b.style.opacity = b.disabled ? .45 : 1; });
+        var k = $t('ta-kirim'); k.disabled = sibuk || !!salah || n < MIN;
+        k.textContent = sibuk ? 'Mengirim...' : 'Ajukan ' + jenis + (n && !salah ? ' ' + rp(n) : '');
+    }
+    function buka(j) {
+        if (!siap || (ajuan && ajuan.status === 'menunggu')) return;
+        jenis = j; sibuk = false;
+        $t('ta-judul').textContent = NAMA[j]; $t('ta-sub').textContent = j === 'nabung' ? 'Saldo dipotong setelah admin ACC' : 'Ditransfer setelah admin ACC';
+        $t('ta-ikon').firstElementChild.className = 'fa-solid ' + (j === 'nabung' ? 'fa-arrow-up' : 'fa-arrow-down');
+        $t('ta-tanya').textContent = j === 'nabung' ? 'Mau nabung berapa?' : 'Mau ambil berapa?';
+        var c = $t('ta-cepat'); c.textContent = '';
+        (j === 'nabung' ? [10000, 20000, 50000] : [50000, 100000, 200000]).concat([0]).forEach(function (v) {
+            var b = document.createElement('button'); b.type = 'button'; b.dataset.n = v; b.textContent = v ? (v / 1000) + ' rb' : (j === 'nabung' ? 'Maksimal' : 'Semua');
+            b.addEventListener('click', function () { isiNominal(v || Math.min(batas(), MAKS)); }); c.appendChild(b);
+        });
+        var r = rekening(); $t('ta-rek').hidden = j !== 'ambil' || !r;
+        if (r) { $t('ta-rnama').textContent = r.nama; $t('ta-rno').textContent = 'BCA ' + '•••• ' + r.no.slice(-4); }
+        $t('ta-lapis').hidden = false; isiNominal(0);
+        try { document.documentElement.style.overflow = 'hidden'; } catch (e) {}
+    }
+    function tutup() { if (sibuk) return; $t('ta-lapis').hidden = true; try { document.documentElement.style.overflow = ''; } catch (e) {} }
+    function kodeAcak() {
+        var h = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789', a = crypto.getRandomValues(new Uint8Array(20)), s = '';
+        for (var i = 0; i < 20; i++) s += h[a[i] % h.length]; return s;
+    }
+    async function kirim() {
+        hitung(); if ($t('ta-kirim').disabled) return;
+        if (!navigator.onLine) { $t('ta-ket').className = 'ta-ket ta-salah'; $t('ta-ket').textContent = 'Tidak ada sinyal. Pengajuan belum terkirim.'; return; }
+        var uid = window.getRiderUid(), n = nilai(); if (!uid) return;
+        sibuk = true; hitung();
+        try {
+            var m = await import(FS), ref = m.doc(m.getFirestore(), 'artifacts', 'onbid-2f87a', 'public', 'data', 'tabungan_ajuan', uid);
+            var nama = String((window._profilRiderData && window._profilRiderData.name) || window.permanentRiderName || uid).replace(/[<>"'`]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || uid;
+            // batas 20 detik: kalau sinyal putus, status sebenarnya dibaca dari pantauan (tidak dikirim dobel, karena satu dokumen per rider)
+            await Promise.race([m.setDoc(ref, { uid: uid, nama: nama, jenis: jenis, nominal: n, status: 'menunggu', kode: kodeAcak(), diajukan_at: m.serverTimestamp() }),
+                new Promise(function (_, j) { setTimeout(function () { j({ code: 'lama' }); }, 20000); })]);
+            sibuk = false; tutup();
+            if (typeof window.showCustomToast === 'function') window.showCustomToast('Pengajuan terkirim. Tunggu ACC admin ya.');
+        } catch (e) {
+            sibuk = false; hitung();
+            var ket = $t('ta-ket'); ket.className = 'ta-ket ta-salah';
+            ket.textContent = e && e.code === 'permission-denied' ? 'Pengajuan ditolak sistem. Saldo kamu mungkin baru berubah, atau masih ada pengajuan lain. Tutup lalu coba lagi.'
+                : (e && e.code === 'lama' ? 'Sinyal lambat. Tutup form ini, lalu lihat apakah pengajuanmu sudah tampil.' : 'Pengajuan gagal dikirim. Periksa internet lalu coba lagi.');
+            console.warn('[Tabungan] ajukan', e && e.code);
+        }
+    }
+
+    // ---------- pemantauan: hanya selama halaman Tabungan terbuka ----------
+    function berhenti() { if (henti) { try { henti(); } catch (e) {} } henti = null; pantauUid = ''; siap = false; if (jam) { clearInterval(jam); jam = null; } }
+    function mulai() {
+        var uid = typeof window.getRiderUid === 'function' ? window.getRiderUid() : ''; if (!uid) return;
+        if (pantauUid === uid && henti) return;
+        berhenti(); pantauUid = uid; ajuan = null; gagal = false; gambar();
+        import(FS).then(function (m) {
+            if (pantauUid !== uid) return;
+            henti = m.onSnapshot(m.doc(m.getFirestore(), 'artifacts', 'onbid-2f87a', 'public', 'data', 'tabungan_ajuan', uid), function (s) {
+                if (pantauUid !== uid) return;
+                ajuan = s.exists() ? s.data({ serverTimestamps: 'estimate' }) : null; siap = true; gagal = false; gambar();
+                if (ajuan && ajuan.status === 'menunggu' && !sibuk) tutup();
+            }, function (e) { console.warn('[Tabungan] status', e && e.code); if (pantauUid !== uid) return; henti = null; pantauUid = ''; siap = false; gagal = true; gambar(); });
+        }).catch(function () { pantauUid = ''; gagal = true; gambar(); });
+        jam = setInterval(function () {
+            var h = $t('page-tabungan');
+            if (!h || h.classList.contains('hidden-page')) { sibuk = false; tutup(); berhenti(); return; }
+            var tanda = saldoKredit() + '|' + tabungan();
+            if (tanda !== tandaLama) { tandaLama = tanda; gambar(); if (!$t('ta-lapis').hidden && !sibuk) hitung(); }
+        }, 1000);
+    }
+    $t('ta-tutup').addEventListener('click', tutup);
+    $t('ta-lapis').addEventListener('click', function (e) { if (e.target === $t('ta-lapis')) tutup(); });
+    $t('ta-nominal').addEventListener('input', function () { isiNominal(Math.min(nilai(), 999999999)); });
+    $t('ta-nominal').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); $t('ta-nominal').blur(); } });
+    $t('ta-kirim').addEventListener('click', kirim);
+    $t('ta-btn-nabung').addEventListener('click', function () { buka('nabung'); });
+    $t('ta-btn-ambil').addEventListener('click', function () { buka('ambil'); });
+    window.taMulai = mulai;
 })();
 </script>
 </body>
