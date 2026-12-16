@@ -5400,6 +5400,9 @@
                     <span id="bb3-tarik-teks" class="bb3-tarik-teks">Tarik ke atas</span>
                 </div>
 
+                <!-- (16 Des 2026) status transfer & top up dari admin. Diisi blok STATUS TRANSFER di bawah file -->
+                <div id="th-home" role="status" hidden></div>
+
                 <!-- (6 Des 2026) BERANDA V2: kiri = Rider siap / Order antre / Ketersediaan, kanan = Nomor antrean kamu -->
                 <div class="bb-panel">
                     <div class="bb-kiri">
@@ -6923,6 +6926,9 @@
                             <canvas id="weekly-bar-chart"></canvas>
                         </div>
                     </div>
+
+                    <!-- (16 Des 2026) transfer & top up dari admin hari ini. Diisi blok STATUS TRANSFER di bawah file -->
+                    <section id="th-hari" aria-label="Transfer dari admin hari ini"></section>
 
                     <!-- Pilihan tanggal 30 hari terakhir (14 Okt 2026: dipindah ke bawah diagram, tidak melompat saat dipilih) -->
                     <div class="rv-judulbaris">
@@ -21688,6 +21694,7 @@
                   if (docSnap.exists()) {
                       const data = docSnap.data();
                       window.walletDocTerakhir = data;
+                      if (typeof window.thGambar === 'function') window.thGambar();   // (16 Des 2026) top up yang baru masuk
                       const saldo = Number(data.saldo || data.balance || 0) || 0;
                       terapkanSaldo(saldo, true, dariServer);
                       if (dariServer) {
@@ -21733,6 +21740,7 @@
           };
 
           window.startWalletListener = (uid) => {
+              if (typeof window.thMulai === 'function') window.thMulai(uid);   // (16 Des 2026) status transfer dari admin
               if (!uid || !isAuthReady) return;
               const cleanUid = String(uid).trim().toUpperCase();
 
@@ -33926,6 +33934,169 @@ window.PembuatQR = PembuatQR;
     $t('ta-btn-nabung').addEventListener('click', function () { buka('nabung'); });
     $t('ta-btn-ambil').addEventListener('click', function () { buka('ambil'); });
     window.taMulai = mulai;
+})();
+</script>
+<!-- ===================== STATUS TRANSFER & TOP UP DARI ADMIN (TAHAP 4, 16 Des 2026) =====================
+     Beranda: kartu "Transfer sedang diproses admin" + pemberitahuan kalau sudah ditransfer.
+     Pendapatan > Harian: daftar transfer dan top up hari ini.
+     Data dari 1 dokumen kecil milik rider ini (rider_transfer_hari/{UID}), ditulis server. Top up yang sudah masuk diambil dari
+     dokumen saldo yang memang sudah dipantau (0 read tambahan).
+     Biaya: 1 read saat aplikasi dibuka + 1 read tiap status berubah. Semua teks ditulis lewat textContent. -->
+<style>
+    #th-home { order: 0; display: flex; flex-direction: column; gap: 8px; margin: 0 0 10px; }
+    #th-home[hidden] { display: none !important; }
+    #home-onbid-sheet-inner.bb3-kecil > #th-home:not([hidden]) { display: flex !important; }
+    .th-k { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 56px; box-sizing: border-box; padding: 9px 12px; border-radius: 16px; border: 1px solid var(--rv-soft-line); background: var(--rv-soft); color: var(--rv-soft-ink); text-align: left; }
+    .th-k.th-ok { background: var(--rv-ok-bg); border-color: transparent; color: var(--rv-ok-ink); padding-right: 4px; }
+    .th-k > i { font-size: 18px; flex: none; }
+    .th-k .th-t { flex: 1; min-width: 0; display: block; background: none; border: 0; padding: 0; color: inherit; text-align: left; font: inherit; }
+    .th-k b { display: block; font-size: 13.5px; font-weight: 800; line-height: 1.3; }
+    .th-k small { display: block; font-size: 12px; font-weight: 600; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .th-k strong { flex: none; font-size: 17px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .th-k .th-x { flex: none; width: 44px; height: 44px; border: 0; background: none; color: inherit; font-size: 16px; }
+    #th-hari { display: flex; flex-direction: column; gap: 10px; }
+    #th-hari .rv-judulbaris { margin: 4px 2px 0; }
+    .th-dua { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .th-dua div { border-radius: 16px; padding: 11px 13px; background: var(--rv-ok-bg); color: var(--rv-ok-ink); min-width: 0; }
+    .th-dua div + div { background: var(--rv-soft); color: var(--rv-soft-ink); }
+    .th-dua span { display: block; font-size: 12px; font-weight: 700; }
+    .th-dua b { display: block; font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .th-dft { border: 1px solid var(--rv-line); border-radius: 20px; background: var(--rv-surface); overflow: hidden; }
+    .th-b { display: flex; align-items: center; gap: 12px; padding: 11px 14px; }
+    .th-b + .th-b { border-top: 1px solid var(--rv-line); }
+    .th-b > span { width: 36px; height: 36px; flex: none; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--rv-ok-bg); color: var(--rv-ok-ink); font-size: 14px; }
+    .th-b.th-p > span { background: var(--rv-soft); color: var(--rv-soft-ink); }
+    .th-b div { flex: 1; min-width: 0; }
+    .th-b b { display: block; font-size: 14px; font-weight: 700; color: var(--rv-ink); overflow-wrap: anywhere; }
+    .th-b small { display: block; font-size: 12px; font-weight: 700; color: var(--rv-ok-ink); }
+    .th-b.th-p small { color: var(--rv-soft-ink); }
+    .th-b strong { flex: none; font-size: 14px; font-weight: 800; color: var(--rv-ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .th-semua { width: 100%; min-height: 46px; border: 0; border-top: 1px solid var(--rv-line); background: none; color: var(--rv-aksen-ink); font-size: 13px; font-weight: 800; }
+    .th-ksg { margin: 0; padding: 14px; text-align: center; font-size: 13px; font-weight: 600; color: var(--rv-muted); }
+</style>
+<script>
+(function statusTransferRider() {
+    'use strict';
+    var FS = 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js', TAMPIL_MS = 60 * 60 * 1000, BATAS = 6;
+    var $h = function (id) { return document.getElementById(id); };
+    var data = {}, siap = false, gagal = false, henti = null, uidP = '', semua = false, kenal = null, jam = null, ulang = null, nUlang = 0;
+    var rp = function (n) { return 'Rp ' + Math.round(Number(n) || 0).toLocaleString('id-ID'); };
+    var hari = function (t) { return new Date(t).toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' }); };
+    var pukul = function (t) { return new Date(t).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' }).replace(':', '.'); };
+    var tglP = function (t) { return new Date(t).toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short' }); };
+    function el(tag, kls, teks) { var e = document.createElement(tag); if (kls) e.className = kls; if (teks !== undefined) e.textContent = teks; return e; }
+    var belum = function (x) { return x.s === 'proses' || x.s === 'cek'; };
+    var NAMA = { saldo: 'Top up saldo kredit', tabungan: 'Setoran tabungan' };
+    var sebut = function (x) { var p = String(x.p || '').trim(); return !p ? 'Tanpa nama' : (p.toLowerCase() === 'modal' ? 'Modal' : p); };
+    function tutupan() { try { var x = JSON.parse(localStorage.getItem('th_tutup') || '{}'); return x.h === hari(Date.now()) && Array.isArray(x.k) ? x.k : []; } catch (e) { return []; } }
+    function simpanTutup(k) { try { localStorage.setItem('th_tutup', JSON.stringify({ h: hari(Date.now()), k: tutupan().concat(k).slice(-100) })); } catch (e) {} }
+
+    // Transfer & setoran dari dokumen server; top up saldo yang SUDAH masuk dari catatan dompet (termasuk top up langsung)
+    function susun() {
+        var ini = hari(Date.now()), h = [];
+        Object.keys(data).forEach(function (k) {
+            var b = data[k] || {}, n = Number(b.n), at = Number(b.at) || 0, sd = Number(b.sd) || 0;
+            if (!(n > 0) || ['tf', 'saldo', 'tabungan'].indexOf(b.j) < 0 || ['proses', 'sudah', 'cek', 'selisih'].indexOf(b.s) < 0) return;
+            var x = { k: k, j: b.j, p: b.p, n: n, s: b.s, at: at, sd: sd, w: sd || at };
+            if (x.j === 'saldo' && !belum(x)) return;
+            if (belum(x) || hari(x.w) === ini) h.push(x);
+        });
+        var w = window.walletDocTerakhir, log = w && Array.isArray(w.edit_logs) ? w.edit_logs : [];
+        log.forEach(function (l) {
+            var t = Number(l && l.time) || 0;
+            if (l && l.action === 'Top Up Saldo' && Number(l.amount) > 0 && t && hari(t) === ini) h.push({ k: 'W' + t, j: 'saldo', p: '', n: Number(l.amount), s: 'sudah', at: t, sd: t, w: t });
+        });
+        return h.sort(function (a, b) { return (belum(b) - belum(a)) || (b.w - a.w); });
+    }
+
+    // ---------- beranda ----------
+    function kartu(ikon, ok, judul, ket, nominal, tutup) {
+        var k = el('div', 'th-k' + (ok ? ' th-ok' : '')), i = el('i', 'fa-solid ' + ikon), t = el('button', 'th-t');
+        i.setAttribute('aria-hidden', 'true'); t.type = 'button'; t.appendChild(el('b', '', judul)); t.appendChild(el('small', '', ket)); t.addEventListener('click', window.thBuka);
+        k.appendChild(i); k.appendChild(t); if (nominal) k.appendChild(el('strong', '', nominal));
+        if (tutup) { var x = el('button', 'th-x'); x.type = 'button'; x.setAttribute('aria-label', 'Tutup pemberitahuan'); x.appendChild(el('i', 'fa-solid fa-xmark')); x.addEventListener('click', tutup); k.appendChild(x); }
+        return k;
+    }
+    function ringkas(a) { var n = a.map(sebut).filter(function (x, i, s) { return s.indexOf(x) === i; }); return n.slice(0, 2).join(', ') + (n.length > 2 ? ' dan ' + (n.length - 2) + ' lagi' : ''); }
+    var jml = function (a) { return a.reduce(function (x, y) { return x + y.n; }, 0); };
+    function gambarBeranda(h) {
+        var w = $h('th-home'); if (!w) return;
+        var isi = [], tp = tutupan(), kini = Date.now(), baru = function (x) { return !belum(x) && x.sd && kini - x.sd < TAMPIL_MS && tp.indexOf(x.k) < 0; };
+        var pTf = h.filter(function (x) { return x.j === 'tf' && belum(x); }), sTf = h.filter(function (x) { return x.j === 'tf' && baru(x); });
+        if (pTf.length) isi.push(kartu('fa-clock', false, (pTf.length > 1 ? pTf.length + ' transfer' : 'Transfer') + ' sedang diproses admin', (pTf.length > 1 ? ringkas(pTf) : 'Atas nama ' + sebut(pTf[0])) + '. Tunggu ya.', rp(jml(pTf))));
+        ['saldo', 'tabungan'].forEach(function (j) { var a = h.filter(function (x) { return x.j === j && belum(x); }); if (a.length) isi.push(kartu('fa-clock', false, (j === 'saldo' ? 'Top up' : 'Setoran tabungan') + ' sedang diproses admin', 'Tunggu sebentar ya.', rp(jml(a)))); });
+        if (sTf.length) isi.push(kartu('fa-check', true, rp(jml(sTf)) + ' sudah ditransfer', (sTf.length > 1 ? ringkas(sTf) : 'Atas nama ' + sebut(sTf[0])) + ', cek rekeningmu', '', function () { simpanTutup(sTf.map(function (x) { return x.k; })); gambar(); }));
+        var sTu = h.filter(function (x) { return x.j !== 'tf' && baru(x); });
+        if (sTu.length) isi.push(kartu('fa-check', true, rp(jml(sTu)) + ' sudah masuk', sTu.map(function (x) { return NAMA[x.j]; }).filter(function (x, i, s) { return s.indexOf(x) === i; }).join(', '), '', function () { simpanTutup(sTu.map(function (x) { return x.k; })); gambar(); }));
+        w.textContent = ''; isi.slice(0, 3).forEach(function (x) { w.appendChild(x); }); w.hidden = !isi.length;
+    }
+
+    // ---------- Pendapatan > Harian ----------
+    function baris(x) {
+        var b = el('div', 'th-b' + (belum(x) || x.s === 'selisih' ? ' th-p' : '')), i = el('span'), d = el('div');
+        i.appendChild(el('i', 'fa-solid ' + (x.s === 'proses' ? 'fa-clock' : (x.s === 'sudah' ? 'fa-check' : 'fa-exclamation')))); i.setAttribute('aria-hidden', 'true');
+        var lama = belum(x) && x.at && hari(x.at) !== hari(Date.now()) ? ', dari ' + tglP(x.at) : '', j = x.sd ? ' ' + pukul(x.sd) : '';
+        var ket = x.s === 'proses' ? 'Sedang diproses admin' + lama : x.s === 'cek' ? 'Dicek ulang admin, belum ditransfer' + lama : x.s === 'selisih' ? 'Ditransfer' + j + ', sedang dicek ulang' : (x.j === 'tf' ? 'Ditransfer' : 'Masuk') + j;
+        d.appendChild(el('b', '', x.j === 'tf' ? sebut(x) : NAMA[x.j])); d.appendChild(el('small', '', ket));
+        b.appendChild(i); b.appendChild(d); b.appendChild(el('strong', '', rp(x.n))); return b;
+    }
+    function judul(a, b) { var d = el('div', 'rv-judulbaris'); d.appendChild(el('span', 'rv-h', a)); if (b) { var n = el('span', 'rv-note', b); n.style.margin = '0'; d.appendChild(n); } return d; }
+    function gambarHari(h) {
+        var w = $h('th-hari'); if (!w) return;
+        var tf = h.filter(function (x) { return x.j === 'tf'; }), tu = h.filter(function (x) { return x.j !== 'tf'; }), f = document.createDocumentFragment();
+        f.appendChild(judul('Transfer dari admin hari ini', tf.length ? tf.length + ' data' : ''));
+        var dft = el('div', 'th-dft');
+        if (!tf.length) dft.appendChild(el('p', 'th-ksg', gagal ? 'Gagal dimuat. Periksa internet, lalu buka ulang aplikasi.' : (siap ? 'Belum ada transfer dari admin hari ini.' : 'Memuat...')));
+        else {
+            var dua = el('div', 'th-dua');
+            [['Sudah ditransfer', tf.filter(function (x) { return !belum(x); })], ['Masih diproses', tf.filter(belum)]].forEach(function (x) { var d = el('div'); d.appendChild(el('span', '', x[0])); d.appendChild(el('b', '', rp(jml(x[1])))); dua.appendChild(d); });
+            f.appendChild(dua);
+            (semua ? tf : tf.slice(0, BATAS)).forEach(function (x) { dft.appendChild(baris(x)); });
+            if (tf.length > BATAS && !semua) { var t = el('button', 'th-semua', 'Lihat semua ' + tf.length + ' transfer'); t.type = 'button'; t.addEventListener('click', function () { semua = true; gambar(); }); dft.appendChild(t); }
+        }
+        f.appendChild(dft);
+        if (tu.length) { f.appendChild(judul('Top up dan setoran hari ini')); var d2 = el('div', 'th-dft'); tu.forEach(function (x) { d2.appendChild(baris(x)); }); f.appendChild(d2); }
+        w.textContent = ''; w.appendChild(f);
+    }
+    function gambar() { try { var h = susun(); gambarBeranda(h); gambarHari(h); } catch (e) { console.warn('[Status transfer]', e && e.message); } }
+    window.thGambar = gambar;
+    window.thBuka = function () {
+        if (typeof window.switchPage === 'function') window.switchPage('pendapatan'); else return;
+        if (typeof window.switchPendapatanTab === 'function') window.switchPendapatanTab('daily');
+        setTimeout(function () {   // judulnya tepat di bawah kepala halaman yang menempel di atas
+            var w = $h('th-hari'), k = document.querySelector('#page-pendapatan > header'); if (!w) return;
+            window.scrollBy(0, w.getBoundingClientRect().top - (k ? k.offsetHeight + Math.max(0, parseInt(getComputedStyle(k).top, 10) || 0) : 0) - 10);
+        }, 80);
+    };
+
+    // Pemberitahuan singkat saat status berubah jadi sudah (tidak muncul untuk data yang sudah ada saat aplikasi dibuka)
+    function kabari() {
+        var sudah = Object.keys(data).filter(function (k) { return data[k] && (data[k].s === 'sudah' || data[k].s === 'selisih'); });
+        if (kenal) sudah.filter(function (k) { return kenal.indexOf(k) < 0; }).slice(0, 1).forEach(function (k) {
+            var b = data[k]; if (typeof window.showCustomToast === 'function') window.showCustomToast(b.j === 'tf' ? rp(b.n) + ' sudah ditransfer admin. Cek rekeningmu ya.' : NAMA[b.j] + ' ' + rp(b.n) + ' sudah masuk.');
+        });
+        kenal = sudah;
+    }
+    function berhenti() { if (henti) { try { henti(); } catch (e) {} } henti = null; clearTimeout(ulang); }
+    // Dipanggil bersama pemantauan saldo (saat rider sudah masuk)
+    window.thMulai = function (uid) {
+        uid = String(uid || '').trim().toUpperCase();
+        if (!/^[A-Z0-9][A-Z0-9_-]{0,63}$/.test(uid) || (uid === uidP && henti)) return;
+        berhenti(); if (uid !== uidP) { data = {}; siap = false; kenal = null; semua = false; nUlang = 0; } uidP = uid; gagal = false; gambar();
+        if (!jam) jam = setInterval(function () { if (!document.hidden) gambar(); }, 60000);   // ganti hari & pemberitahuan yang sudah lewat 1 jam
+        import(FS).then(function (m) {
+            if (uidP !== uid || henti) return;
+            henti = m.onSnapshot(m.doc(m.getFirestore(), 'artifacts', 'onbid-2f87a', 'public', 'data', 'rider_transfer_hari', uid), function (s) {
+                if (uidP !== uid) return;
+                if (window.getRiderUid() !== uid) { berhenti(); uidP = ''; data = {}; siap = false; gambar(); return; }   // sudah keluar / ganti akun
+                var d = s.exists() ? s.data().d : null; data = d && typeof d === 'object' ? d : {}; siap = true; gagal = false; nUlang = 0; kabari(); gambar();
+            }, function (e) {
+                console.warn('[Status transfer]', e && e.code); henti = null; gagal = !siap; gambar();
+                if (window.getRiderUid() === uid && nUlang < 5) ulang = setTimeout(function () { window.thMulai(uid); }, 15000 * Math.pow(2, nUlang++));
+            });
+        }).catch(function () { gagal = true; gambar(); });
+    };
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) { gambar(); if (uidP && !henti) window.thMulai(uidP); } });
 })();
 </script>
 </body>

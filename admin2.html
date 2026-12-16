@@ -4112,7 +4112,7 @@
                         <button type="button" id="tf-hCsv" style="margin-bottom:8px">Unduh CSV</button>
                     </div>
                     <label style="margin:8px 0 4px">Catatan untuk cetakan (opsional, muncul di halaman terakhir tiap tanggal)<textarea id="tf-hNote" rows="2" maxlength="1000"></textarea></label>
-                    <p class="hint" style="margin:0">Maksimal 31 hari sekali tampil. Cetak: A4, tiap tanggal mulai di halaman baru, 2 blok x 50 baris (100 transaksi per halaman), urut sesuai urutan input (No), termasuk jam tulisan dan yang belum ada jam (kolom WAKTU kosong). Keterangan baris (Bukti, Gabung bayar, Ket) dicetak di bawah barisnya. Selalu lengkap per tanggal (filter status &amp; cari tidak berlaku); yang batal tidak dicetak. Kolom RIDER oranye = sudah cocok di cek akhir, NOMINAL merah = selisih/masalah.</p>
+                    <p class="hint" style="margin:0">Maksimal 31 hari sekali tampil. Cetak: A4, tiap tanggal mulai di halaman baru, 2 blok x 50 baris (100 transaksi per halaman), urut sesuai urutan input (No), termasuk jam tulisan dan yang belum ada jam (kolom WAKTU kosong). Keterangan baris (Bukti, Gabung bayar, Ket) dicetak di bawah barisnya. Selalu lengkap per tanggal (filter status &amp; cari tidak berlaku); yang batal tidak dicetak. Kolom RIDER oranye = sudah cocok di cek akhir, NOMINAL merah = selisih/masalah. Top up, tabungan masuk, tabungan diambil (Pribadi &amp; Lebaran), dan total potongan Tabungan Lebaran ikut tercetak di bawahnya.</p>
                 </div>
                 <div class="card"><div class="scroll" id="tf-hist"></div></div>
             </section>
@@ -29636,6 +29636,16 @@
                         if (t.status === 'masuk' && isKey(t.tanggal)) { (topup[t.tanggal] = topup[t.tanggal] || []).push(t); if (!by[t.tanggal]) by[t.tanggal] = []; }
                     });
                 } catch (e) { toast('Top up & tabungan tidak ikut tercetak (gagal dimuat): ' + errMsg(e), 'bad'); }
+                // (16 Des 2026, Tahap 4) TABUNGAN PRIBADI & LEBARAN: nabung dari saldo, setor / tarik manual, dan yang diambil lewat BCA
+                // (tabungan_riwayat, ditulis server), plus total potongan harian Tabungan Lebaran. 1 read per baris / per tanggal.
+                const tabung = {}, lebaran = {}, jalurTab = 'artifacts/onbid-2f87a/public/data/';
+                try {
+                    const [rw, lh] = await Promise.all([
+                        B.get(jalurTab + 'tabungan_riwayat', {range: ['tanggal', g('tf-hFrom').value, g('tf-hTo').value], limit: 4000}),
+                        B.get(jalurTab + 'tabungan_lebaran_harian', {range: ['tanggal', g('tf-hFrom').value, g('tf-hTo').value], limit: 40})]);
+                    rw.forEach(t => { if (isKey(t.tanggal) && Number(t.nominal) > 0) { (tabung[t.tanggal] = tabung[t.tanggal] || []).push(t); if (!by[t.tanggal]) by[t.tanggal] = []; } });
+                    lh.forEach(l => { const a = Object.values(l.rincian || {}).filter(x => x && x.status === 'ok' && Number(x.nominal) > 0); if (isKey(l.tanggal) && a.length) lebaran[l.tanggal] = {n: a.length, total: jmlNominal(a)}; });
+                } catch (e) { toast('Tabungan Pribadi & Lebaran tidak ikut tercetak (gagal dimuat): ' + errMsg(e), 'bad'); }
                 const days = Object.keys(by).sort();
                 if (!days.length) return toast('Tidak ada data untuk dicetak.', 'bad');
                 const notes = g('tf-hNote').value.trim();
@@ -29660,11 +29670,18 @@
                     gk.forEach(x => kecil.push({judul: 'PELANGGAN KHUSUS ' + x.nama.toUpperCase() + ' (' + tglTeks + ')', rows: sortForPrint(x.rows), tot: 'TOTAL PELANGGAN KHUSUS ' + x.nama.toUpperCase()}));
                     if (modal.length) kecil.push({judul: 'MODAL (' + tglTeks + ')', rows: sortForPrint(modal), tot: 'TOTAL MODAL'});
                     const tu = topup[day] || [];
-                    [['saldo', 'TOP UP', 'Top Up'], ['tabungan', 'TABUNGAN', 'Setoran']].forEach(x => {
+                    // (16 Des 2026, Tahap 4) tabel TABUNGAN MASUK = setoran (daftar) + setor manual + nabung dari saldo; TABUNGAN DIAMBIL = Pribadi + Lebaran
+                    const tb = (tabung[day] || []).slice().sort((a, b) => (a.at || 0) - (b.at || 0)), KET_TAB = {nabung: 'Dari saldo', setor_manual: 'Setor manual', ambil: 'Tab. Pribadi', lebaran: 'Tab. Lebaran', tarik_manual: 'Tarik manual'};
+                    const barisTab = t => ({kodeRider: t.kode_rider, namaRider: t.nama, nominal: Number(t.nominal), pelanggan: KET_TAB[t.jenis], waktuTransfer: t.at || null, jamTeks: '', status: 'x'});
+                    const tabMasuk = tb.filter(t => t.jenis === 'nabung' || t.jenis === 'setor_manual'), tabAmbil = tb.filter(t => t.jenis === 'ambil' || t.jenis === 'lebaran' || t.jenis === 'tarik_manual');
+                    const ambilBca = jmlNominal(tabAmbil.filter(t => t.jenis !== 'tarik_manual')), lbh = lebaran[day];
+                    [['saldo', 'TOP UP', 'Top Up'], ['tabungan', 'TABUNGAN MASUK', 'Setoran']].forEach(x => {
                         const rr = tu.filter(t => t.jenis === x[0]).sort((a, b) => a.no - b.no)
-                            .map(t => ({kodeRider: t.kodeRider, namaRider: t.namaRider, nominal: t.nominal, pelanggan: x[1] === 'TABUNGAN' ? 'Tabungan' : x[2], waktuTransfer: null, jamTeks: jamStr2(t.menit), status: 'x'}));
+                            .map(t => ({kodeRider: t.kodeRider, namaRider: t.namaRider, nominal: t.nominal, pelanggan: x[2], waktuTransfer: null, jamTeks: jamStr2(t.menit), status: 'x'}))
+                            .concat(x[0] === 'tabungan' ? tabMasuk.map(barisTab) : []);
                         if (rr.length) kecil.push({judul: x[1] + ' (' + tglTeks + ')', rows: rr, ket: 'KET', tot: 'TOTAL ' + x[1]});
                     });
+                    if (tabAmbil.length) kecil.push({judul: 'TABUNGAN DIAMBIL (' + tglTeks + ')', rows: tabAmbil.map(barisTab), ket: 'KET', tot: 'TOTAL TABUNGAN DIAMBIL'});
                     const halaman = [];
                     const rows = sortForPrint(biasa), sk = sisipCatatanCetak(rows), isi = sk.isi;   // (26 Okt 2026) + baris keterangan
                     const pages = (rows.length || !kecil.length) ? Math.max(1, Math.ceil((isi.length + BARIS_KOSONG) / PRINT_PER_PAGE)) : 0;
@@ -29705,13 +29722,15 @@
                     }
                     // Ringkasan TOTAL di akhir tiap tanggal (angka dari tabel; "uang keluar di BCA" dan "QRIS masuk di GoPay" diisi tulis tangan)
                     {
-                        const tinggiRingkas = 66;
+                        const tinggiRingkas = 66 + (lbh ? 8 : 0);
                         if (cur && pakai + tinggiRingkas > tersedia) { halaman.push(cur); cur = ''; pakai = 0; }
                         const sumTransfer = jmlNominal(semua), sumTopup = jmlNominal(tu.filter(t => t.jenis === 'saldo'));
                         const sel = (l, v) => '<td class="l">' + l + '</td>';
-                        cur += '<table class="sm"><thead><tr><th colspan="2">TOTAL</th></tr></thead><tbody>' +
-                            '<tr><td class="l">TRANSFERAN<br>(transfer + pelanggan khusus + modal)</td><td class="l">TOTAL UANG KELUAR DI BCA<br>(' + esc(tglTeks) + ')</td></tr>' +
-                            '<tr><td class="v">Rp ' + esc(angka(sumTransfer)) + '</td><td class="v">Rp</td></tr></tbody></table>' +
+                        // (16 Des 2026, Tahap 4) tabungan yang diambil juga keluar dari rekening BCA yang sama, jadi ikut dijumlahkan di sini
+                        cur += (lbh ? '<div class="tot"><span>Potongan Tabungan Lebaran (' + lbh.n + ' rider)</span><span>Rp ' + esc(angka(lbh.total)) + '</span></div>' : '') +
+                            '<table class="sm"><thead><tr><th colspan="2">TOTAL</th></tr></thead><tbody>' +
+                            '<tr><td class="l">' + (ambilBca ? 'TRANSFERAN + TABUNGAN DIAMBIL<br>(' + esc(angka(sumTransfer)) + ' + ' + esc(angka(ambilBca)) + ')' : 'TRANSFERAN<br>(transfer + pelanggan khusus + modal)') + '</td><td class="l">TOTAL UANG KELUAR DI BCA<br>(' + esc(tglTeks) + ')</td></tr>' +
+                            '<tr><td class="v">Rp ' + esc(angka(sumTransfer + ambilBca)) + '</td><td class="v">Rp</td></tr></tbody></table>' +
                             '<table class="sm b"><thead><tr><th colspan="2">TOTAL</th></tr></thead><tbody>' +
                             '<tr><td class="l">TOTAL TOP UP SALDO DI TABEL</td><td class="l">TOTAL QRIS MASUK DI GOPAY</td></tr>' +
                             '<tr><td class="v">Rp ' + esc(angka(sumTopup)) + '</td><td class="v">Rp</td></tr></tbody></table>';
