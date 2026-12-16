@@ -22014,12 +22014,32 @@
           // =====================================================================
           // TABUNGAN LEBARAN (SISI RIDER)
           // - Rider yang belum punya tabungan lebaran wajib memilih nominal potongan harian.
-          // - Rider hanya bisa MEMBUAT sekali (dijaga Firestore Rules). Mengubah = lewat admin.
-          // - Potongan saldo harian dijalankan oleh aplikasi admin, bukan dari HP rider.
-          // - Biaya read: 1x saat pertama; setelah terdaftar ditandai di HP (0 read).
+          // - Rider mengisi sekali (dijaga Firestore Rules). Mengubah = lewat admin.
+          // - (TAHAP 3, 16 Des 2026) Pop up muncul lagi kalau admin memilih "dilanjut" / "Minta isi", atau ada periode baru.
+          // - Potongan saldo harian dijalankan server, bukan dari HP rider.
+          // - Biaya read: 2 read saat aplikasi dibuka, lalu paling sering sekali per 3 jam.
           // =====================================================================
-          const TL_MULAI = '2026-10-02';     // hari potongan pertama (besok)
-          const TL_SELESAI = '2027-03-07';   // H-3 Idul Fitri 1448 H (perkiraan 10 Maret 2027)
+          let TL_MULAI = '2026-10-02', TL_SELESAI = '2027-03-07', TL_KE = 1;   // bawaan; diganti isi tabungan_lebaran_atur/umum (diatur pemilik)
+          let tlAturWaktu = 0;
+          async function tlBacaAtur() {
+              if (tlAturWaktu && Date.now() - tlAturWaktu < 30 * 60 * 1000) return;
+              try {
+                  const s = await getDoc(doc(db, 'artifacts', firebaseConfig.projectId, 'public', 'data', 'tabungan_lebaran_atur', 'umum'));
+                  const d = s.exists() ? s.data() : {}, sah = (t) => /^\d{4}-\d{2}-\d{2}$/.test(String(t || ''));
+                  if (sah(d.mulai) && sah(d.selesai) && d.mulai <= d.selesai) { TL_MULAI = d.mulai; TL_SELESAI = d.selesai; TL_KE = Number.isInteger(d.ke) && d.ke > 0 ? d.ke : 1; }
+                  tlAturWaktu = Date.now();
+              } catch (e) { console.warn('Periode tabungan lebaran belum terbaca:', e && e.code); }
+          }
+          const tlKe = (d) => Number(d && d.periode) || 1;
+          const tlJalan = (d) => !!d && (!d.status || d.status === 'aktif') && tlKe(d) === TL_KE;      // sedang dipotong
+          const tlPerluIsi = (d) => !d || d.status === 'minta' || (d.status !== 'tidak_ikut' && tlKe(d) !== TL_KE);   // sama dengan rules
+          // Tanggal potongan pertama menurut isian terakhir rider
+          const tlMulaiRider = (d) => {
+              let m = TL_MULAI;
+              [d.dibuat_at, d.isi_ulang_at].forEach(ts => { if (ts && typeof ts.toDate === 'function') { const b = tlGeser(tlTglWib(ts.toDate()), 1); if (b > m) m = b; } });
+              return String(d.mulai_lagi || '') > m ? d.mulai_lagi : m;
+          };
+          const tlTarik = (d) => (Array.isArray(d && d.tarik) ? d.tarik : []).filter(x => x && Number(x.nominal) > 0).slice().sort((a, b) => (Number(b.at_ms) || 0) - (Number(a.at_ms) || 0));
           const TL_MIN = 2000, TL_MAKS = 100000, TL_KELIPATAN = 1000;
           const TL_PILIHAN = [2000, 3000, 5000, 10000];
           const tlRef = (uid) => doc(db, 'artifacts', firebaseConfig.projectId, 'public', 'data', 'tabungan_lebaran', uid);
@@ -22033,20 +22053,19 @@
           // Potongan dimulai BESOK setelah mendaftar (atau tanggal mulai program, mana yang lebih akhir)
           const tlMulaiUntukDaftarHariIni = () => { const b = tlGeser(tlTglWib(new Date()), 1); return b > TL_MULAI ? b : TL_MULAI; };
           const tlSisaHariBaru = () => tlJumlahHari(tlMulaiUntukDaftarHariIni(), TL_SELESAI);
-          const tlKunciLokal = (uid) => `tl_terdaftar_${uid}`;
-          let tlSedangCek = false;
+          let tlSedangCek = false, tlCekWaktu = 0, tlCekUid = '';
 
           window.cekTabunganLebaran = async () => {
               const uid = String(window.getRiderUid() || '').trim().toUpperCase();
               if (!uid || !/^[A-Z0-9_-]{1,64}$/.test(uid) || !auth.currentUser || tlSedangCek) return;
-              if (tlTglWib(new Date()) >= TL_SELESAI || tlSisaHariBaru() <= 0) return; // program sudah selesai
-              try { if (localStorage.getItem(tlKunciLokal(uid)) === '1') return; } catch (e) {}
+              if (tlCekUid === uid && Date.now() - tlCekWaktu < 3 * 60 * 60 * 1000) return;   // baru saja dicek dan sudah terisi
               if (document.getElementById('tlr-popup')) return;
               tlSedangCek = true;
               try {
-                  const snap = await getDoc(tlRef(uid));
-                  if (snap.exists()) { try { localStorage.setItem(tlKunciLokal(uid), '1'); } catch (e) {} return; }
-                  tlTampilPopup(uid);
+                  await tlBacaAtur();
+                  if (tlSisaHariBaru() <= 0) { tlCekUid = uid; tlCekWaktu = Date.now(); return; }   // periode sudah selesai
+                  const snap = await getDoc(tlRef(uid)), data = snap.exists() ? snap.data() : null;
+                  if (tlPerluIsi(data)) tlTampilPopup(uid, data); else { tlCekUid = uid; tlCekWaktu = Date.now(); }
               } catch (e) {
                   console.warn('Cek tabungan lebaran gagal, dicoba lagi nanti:', e && e.code);
                   setTimeout(window.cekTabunganLebaran, 5 * 60 * 1000);
@@ -22054,11 +22073,16 @@
           };
           document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(() => window.cekTabunganLebaran(), 1500); });
 
-          function tlTampilPopup(uid) {
+          // lama = dokumen tabungan rider kalau sudah pernah ikut (null = baru pertama)
+          function tlTampilPopup(uid, lama = null) {
               if (document.getElementById('tlr-popup')) return;
               const hari = tlSisaHariBaru();
               const mulai = tlMulaiUntukDaftarHariIni();
               let terpilih = 0;
+              const tr = tlTarik(lama)[0], sisaSaldo = Number(lama && lama.total_terkumpul) || 0, baruLagi = !!lama && tlKe(lama) !== TL_KE;
+              const pernah = !!lama && (!!tr || sisaSaldo > 0 || Number(lama.jml_hari_terpotong) > 0);
+              const tgTarik = tr ? tlTeksTgl(tlTglWib(new Date(Number(tr.at_ms) || Date.now()))) : '';
+              const pembuka = !pernah ? '' : `${tr ? `Tabunganmu <b>${tlRp(tr.nominal)}</b> sudah diambil pada <b>${tgTarik}</b>. ` : ''}${sisaSaldo > 0 ? `Saldo <b>${tlRp(sisaSaldo)}</b> tetap tersimpan dan terus bertambah. ` : 'Sekarang mulai lagi dari Rp 0. '}`;
               const w = document.createElement('div');
               w.id = 'tlr-popup';
               w.className = 'tlr-latar';
@@ -22067,14 +22091,14 @@
               const opsiHtml = TL_PILIHAN.map(n => `
                   <button type="button" class="tlr-opsi" data-n="${n}">
                       <span><b>${tlRp(n)}</b><small>per hari</small></span>
-                      <span class="tlr-est"><small>Estimasi H-3 Lebaran</small><b>${tlRp(n * hari)}</b></span>
+                      <span class="tlr-est"><small>terkumpul nanti</small><b>${tlRp(sisaSaldo + n * hari)}</b></span>
                   </button>`).join('');
               w.innerHTML = `
                   <div class="tlr-kotak">
                       <div id="tlr-langkah1">
                           <div class="tlr-ikon"><i class="fa-solid fa-moon"></i></div>
-                          <p class="tlr-judul">Tabungan Lebaran</p>
-                          <p class="tlr-sub">Saldo kamu akan dipotong otomatis <b>setiap hari</b> mulai <b>${tlTeksTgl(mulai)}</b> sampai <b>H-3 Lebaran (${tlTeksTgl(TL_SELESAI)})</b>, total <b>${hari} hari</b>. Pilih nominal potongan harian:</p>
+                          <p class="tlr-judul">${!pernah ? 'Tabungan Lebaran' : (baruLagi ? 'Tabungan Lebaran periode baru' : 'Lanjut menabung untuk Lebaran')}</p>
+                          <p class="tlr-sub">${pembuka}Saldo kamu akan dipotong otomatis <b>setiap hari</b> mulai <b>${tlTeksTgl(mulai)}</b> sampai <b>${tlTeksTgl(TL_SELESAI)}</b>, total <b>${hari} hari</b>. Pilih nominal potongan harian:</p>
                           <div class="tlr-pilihan">${opsiHtml}</div>
                           <div class="tlr-lain" id="tlr-lain">
                               <label for="tlr-input">Nominal lain (kelipatan Rp 1.000, minimal Rp 2.000)</label>
@@ -22124,13 +22148,13 @@
                       setPilih(0, true); return;
                   }
                   estLain.style.color = '';
-                  estLain.textContent = `Estimasi H-3 Lebaran: ${tlRp(angka * hari)}`;
+                  estLain.textContent = `Terkumpul nanti: ${tlRp(sisaSaldo + angka * hari)}`;
                   setPilih(angka, true);
               });
               btnLanjut.addEventListener('click', () => {
                   if (!terpilih) return;
                   w.querySelector('#tlr-r-n').textContent = tlRp(terpilih);
-                  w.querySelector('#tlr-r-e').textContent = `Estimasi terkumpul H-3 Lebaran: ${tlRp(terpilih * hari)}`;
+                  w.querySelector('#tlr-r-e').textContent = `Terkumpul sampai ${tlTeksTgl(TL_SELESAI)}: ${tlRp(sisaSaldo + terpilih * hari)}`;
                   w.querySelector('#tlr-langkah1').style.display = 'none';
                   w.querySelector('#tlr-langkah2').style.display = '';
                   w.querySelector('.tlr-kotak').scrollTop = 0;
@@ -22149,15 +22173,10 @@
                   let nama = String(window.permanentRiderName || (namaEl ? namaEl.innerText : '') || uid).trim();
                   if (!nama || nama === 'Memuat...') nama = uid;
                   try {
-                      // setDoc pada dokumen yang belum ada = "membuat". Rules menolak jika sudah ada.
-                      await setDoc(tlRef(uid), {
-                          uid: uid,
-                          nama: nama.slice(0, 60),
-                          nominal_harian: terpilih,
-                          dibuat_at: serverTimestamp(),
-                          diisi_oleh: 'rider'
-                      });
-                      try { localStorage.setItem(tlKunciLokal(uid), '1'); } catch (e) {}
+                      // Baru pertama: dokumen dibuat. Sudah pernah ikut: hanya nominalnya yang diisi lagi (dijaga rules).
+                      if (!lama) await setDoc(tlRef(uid), { uid: uid, nama: nama.slice(0, 60), nominal_harian: terpilih, dibuat_at: serverTimestamp(), diisi_oleh: 'rider', periode: String(TL_KE) });
+                      else await updateDoc(tlRef(uid), { nominal_harian: terpilih, status: 'aktif', isi_ulang_at: serverTimestamp(), diisi_oleh: 'rider', periode: String(TL_KE) });
+                      tlCekUid = uid; tlCekWaktu = Date.now(); tlInfoCache = null;
                       w.remove();
                       if (typeof window.showCustomToast === 'function') window.showCustomToast('Tabungan hari raya tersimpan. Terima kasih!');
                       if (typeof window.muatTabunganHariRaya === 'function') window.muatTabunganHariRaya(true);
@@ -22166,7 +22185,7 @@
                           // Kemungkinan besar sudah pernah terdaftar (dokumen sudah ada)
                           try {
                               const cek = await getDoc(tlRef(uid));
-                              if (cek.exists()) { try { localStorage.setItem(tlKunciLokal(uid), '1'); } catch (e2) {} w.remove(); return; }
+                              if (cek.exists() && !tlPerluIsi(cek.data())) { tlCekUid = uid; tlCekWaktu = Date.now(); w.remove(); return; }
                           } catch (e2) {}
                           err.textContent = 'Akses ditolak server. Hubungi admin.';
                       } else {
@@ -22185,6 +22204,7 @@
               if (!kartu || !uid || !/^[A-Z0-9_-]{1,64}$/.test(uid) || !auth.currentUser) return;
               if (!paksa && tlInfoCache && Date.now() - tlInfoWaktu < 30 * 60 * 1000) { tlGambarKartu(tlInfoCache); return; }
               try {
+                  await tlBacaAtur();
                   const snap = await getDoc(tlRef(uid));
                   tlInfoCache = snap.exists() ? snap.data() : { _kosong: true };
                   tlInfoWaktu = Date.now();
@@ -22197,19 +22217,17 @@
               if (!d || d._kosong) { kartu.classList.add('hidden'); if (d && d._kosong) window.cekTabunganLebaran(); return; }
               const nominal = Number(d.nominal_harian) || 0;
               const terkumpul = Number(d.total_terkumpul) || 0;
-              let mulai = TL_MULAI;
-              const dibuat = d.dibuat_at && typeof d.dibuat_at.toDate === 'function' ? tlGeser(tlTglWib(d.dibuat_at.toDate()), 1) : null;
-              if (dibuat && dibuat > mulai) mulai = dibuat;
+              const mulai = tlMulaiRider(d);
               const lanjutDari = /^\d{4}-\d{2}-\d{2}$/.test(String(d.terakhir_potong || '')) ? tlGeser(d.terakhir_potong, 1) : mulai;
               const dari = lanjutDari > mulai ? lanjutDari : mulai;
-              const berhenti = d.status === 'berhenti';
+              const berhenti = !tlJalan(d);
               const estimasi = terkumpul + (berhenti ? 0 : nominal * tlJumlahHari(dari, TL_SELESAI));
               kartu.className = 'tlr-kartu';
               kartu.innerHTML = `
-                  <h4><i class="fa-solid fa-moon"></i> Tabungan Lebaran${berhenti ? ' <span style="color:#b91c1c">(dihentikan)</span>' : ''}</h4>
+                  <h4><i class="fa-solid fa-moon"></i> Tabungan Lebaran${berhenti ? ' <span style="color:#b91c1c">(sedang tidak berjalan)</span>' : ''}</h4>
                   <div class="baris"><span>Potongan per hari</span><b>${tlRp(nominal)}</b></div>
                   <div class="baris"><span>Sudah terkumpul</span><b>${tlRp(terkumpul)}</b></div>
-                  <div class="baris"><span>Estimasi H-3 Lebaran</span><b>${tlRp(estimasi)}</b></div>
+                  <div class="baris"><span>Estimasi saat selesai</span><b>${tlRp(estimasi)}</b></div>
                   <p class="k">Dipotong otomatis setiap hari sampai ${tlTeksTgl(TL_SELESAI)}, walau saldo tidak cukup (saldo bisa minus). Untuk mengubah nominal, hubungi admin.</p>`;
           }
 
@@ -22282,12 +22300,13 @@
               };
               let riwayat = ambil();
               const jmlHari = Number(data.jml_hari_terpotong) || 0;
-              if (riwayat.length >= jmlHari) return riwayat;
+              if (data.riwayat_dibangun === true || riwayat.length >= jmlHari) return riwayat;
+              const sejak = data.dibuat_at && typeof data.dibuat_at.toDate === 'function' ? tlGeser(tlTglWib(data.dibuat_at.toDate()), 1) : '';
               // Cadangan: potongan lama yang belum tercatat di kolom "riwayat"
               try {
                   for (let coba = 0; coba < 2; coba++) {
                       const peta = new Map(riwayat.map(r => [r.tgl, r]));
-                      (await tbkAmbilLedger(uid)).forEach(r => { if (!peta.has(r.tgl)) peta.set(r.tgl, r); });
+                      (await tbkAmbilLedger(uid)).forEach(r => { if (r.tgl >= sejak && !peta.has(r.tgl)) peta.set(r.tgl, r); });
                       if (peta.size >= jmlHari || coba === 1) return [...peta.values()];
                       delete tbkLedgerCache[uid]; // data cadangan sudah usang, ambil ulang sekali
                   }
@@ -22307,7 +22326,8 @@
               tbkUnsubUid = uid;
               tbkUnsub = onSnapshot(tlRef(uid), async (snap) => {
                   const versi = ++tbkVersi;
-                  const data = snap.exists() ? snap.data() : null;
+                  const data = snap.exists() ? snap.data({ serverTimestamps: 'estimate' }) : null;
+                  await tlBacaAtur();
                   const riwayat = data ? await tbkSusunRiwayat(uid, data) : [];
                   if (versi !== tbkVersi || uid !== tbkUid) return; // sudah ada data yang lebih baru
                   tbkCache = { data, riwayat };
@@ -22325,7 +22345,7 @@
           function tbkGambar(panel, c) {
               const d = c.data;
               if (!d) {
-                  const selesai = tlTglWib(new Date()) >= TL_SELESAI;
+                  const selesai = tlSisaHariBaru() <= 0;
                   panel.innerHTML = `
                       <div class="tbk-kosong">
                           <i class="fa-solid fa-moon"></i>
@@ -22339,29 +22359,25 @@
 
               const nominal = Number(d.nominal_harian) || 0;
               const terkumpul = Number(d.total_terkumpul) || 0;
-              const berhenti = d.status === 'berhenti';
-              let mulai = TL_MULAI;
-              const dibuat = d.dibuat_at && typeof d.dibuat_at.toDate === 'function' ? tlGeser(tlTglWib(d.dibuat_at.toDate()), 1) : null;
-              if (dibuat && dibuat > mulai) mulai = dibuat;
-              const totalHari = tlJumlahHari(mulai, TL_SELESAI);
-              const sukses = new Map(c.riwayat.map(r => [r.tgl, r.n]));
-              const hariTerpotong = sukses.size;
-              const terakhir = c.riwayat.reduce((m, r) => r.tgl > m ? r.tgl : m, '');
+              const berhenti = !tlJalan(d), mulai = tlMulaiRider(d), tarik = tlTarik(d);
+              const semua = c.riwayat.slice().sort((a, b) => a.tgl < b.tgl ? -1 : 1);
+              const sukses = new Map(semua.map(r => [r.tgl, r.n]));
+              const hariTerpotong = semua.filter(r => r.tgl >= TL_MULAI && r.tgl <= TL_SELESAI).length;
+              const terakhir = semua.length ? semua[semua.length - 1].tgl : '';
               const lanjutDari = terakhir ? tlGeser(terakhir, 1) : mulai;
               const dari = lanjutDari > mulai ? lanjutDari : mulai;
-              const estimasi = terkumpul + (berhenti ? 0 : nominal * tlJumlahHari(dari, TL_SELESAI));
+              const sisaHari = berhenti ? 0 : tlJumlahHari(dari, TL_SELESAI), totalHari = hariTerpotong + sisaHari;
+              const estimasi = terkumpul + nominal * sisaHari;
               const persen = totalHari ? Math.min(100, Math.round((hariTerpotong / totalHari) * 100)) : 0;
+              const perluIsi = tlPerluIsi(d) && tlSisaHariBaru() > 0;
+              const ket = !berhenti ? '' : perluIsi ? 'Pilih nominal dulu untuk lanjut' : (d.status === 'keputusan' ? 'Sudah diambil, menunggu admin' : (d.status === 'tidak_ikut' ? 'Tidak ikut' : (tlKe(d) !== TL_KE ? 'Periode selesai' : 'Dihentikan admin')));
 
-              // Hari yang sudah lewat jadwal potongnya (mulai pukul 07.00 WIB)
+              // Hari yang sudah lewat jadwal potongnya (mulai pukul 06.00 WIB)
               const hariIni = tlTglWib(new Date());
               let batas = tlJamWib(new Date()) >= 7 ? hariIni : tlGeser(hariIni, -1);
               if (batas > TL_SELESAI) batas = TL_SELESAI;
-              const baris = [];
-              if (!berhenti) {
-                  for (let t = mulai, ke = 1; t <= batas; t = tlGeser(t, 1), ke++) baris.push({ ke, tgl: t, n: sukses.get(t) || 0 });
-              } else {
-                  c.riwayat.forEach(r => { if (r.tgl >= mulai) baris.push({ ke: tlJumlahHari(mulai, r.tgl), tgl: r.tgl, n: r.n }); });
-              }
+              const baris = semua.map((r, i) => ({ ke: i + 1, tgl: r.tgl, n: r.n }));
+              if (!berhenti) for (let t = mulai; t <= batas; t = tlGeser(t, 1)) if (!sukses.has(t)) baris.push({ ke: 0, tgl: t, n: 0 });
               baris.sort((a, b) => b.tgl < a.tgl ? -1 : 1); // terbaru di atas
               const BATAS_TAMPIL = 30;
               const tampil = tbkTampilSemua ? baris : baris.slice(0, BATAS_TAMPIL);
@@ -22369,12 +22385,12 @@
               const itemHtml = tampil.map(r => r.n > 0 ? `
                   <div class="tbk-item">
                       <div class="ik"><i class="fa-solid fa-circle-check"></i></div>
-                      <div class="isi"><b>Potongan hari ke-${r.ke}</b><small>${tlTglPendek(r.tgl)}</small></div>
+                      <div class="isi"><b>Potongan ke-${r.ke}</b><small>${tlTglPendek(r.tgl)}</small></div>
                       <div class="nom"><b>+ ${tlRp(r.n)}</b><small>Berhasil</small></div>
                   </div>` : `
                   <div class="tbk-item belum">
                       <div class="ik abu"><i class="fa-regular fa-clock"></i></div>
-                      <div class="isi"><b>Hari ke-${r.ke}</b><small>${tlTglPendek(r.tgl)}</small></div>
+                      <div class="isi"><b>Potongan harian</b><small>${tlTglPendek(r.tgl)}</small></div>
                       <div class="nom"><b>Belum terpotong</b><small>Menunggu diproses</small></div>
                   </div>`).join('');
 
@@ -22383,20 +22399,29 @@
                       <div class="lbl"><i class="fa-solid fa-moon"></i> Tabungan Hari Raya</div>
                       <div class="total">${tlRp(terkumpul)}</div>
                       <div class="lbl" style="text-transform:none;letter-spacing:0;font-weight:600">sudah terkumpul</div>
-                      ${berhenti ? '<span class="tbk-status">Dihentikan admin</span>' : ''}
+                      ${ket ? '<span class="tbk-status">' + ket + '</span>' : ''}
                       <div class="grid2">
                           <div class="kecil"><span>Potongan / hari</span><b>${tlRp(nominal)}</b></div>
-                          <div class="kecil"><span>Estimasi H-3 Lebaran</span><b>${tlRp(estimasi)}</b></div>
+                          <div class="kecil"><span>Estimasi saat selesai</span><b>${tlRp(estimasi)}</b></div>
                       </div>
                       <div class="tbk-bar"><div style="width:${persen}%"></div></div>
                       <div class="tbk-bar-teks">${hariTerpotong} dari ${totalHari} hari terpotong · sampai ${tlTeksTgl(TL_SELESAI)}</div>
                   </div>
-                  <p class="tbk-catatan" style="margin-top:14px"><i class="fa-solid fa-circle-info"></i> Dipotong otomatis dari saldo dompet setiap hari mulai pukul 07.00 WIB. Potongan tetap berjalan walau saldo tidak cukup, jadi saldo bisa menjadi minus. Untuk mengubah nominal, hubungi admin.</p>
+                  ${perluIsi ? '<button type="button" class="tbk-btn" id="tbk-isi">Pilih nominal sekarang</button>' : ''}
+                  ${tarik.length ? `<div style="margin-top:18px"><div class="tbk-judul-riwayat"><h3>Tabungan yang Sudah Diambil</h3><span>${tarik.length} kali</span></div>${tarik.map(x => `
+                  <div class="tbk-item">
+                      <div class="ik abu"><i class="fa-solid fa-arrow-up"></i></div>
+                      <div class="isi"><b>Diambil lewat BCA</b><small>${tlTglPendek(tlTglWib(new Date(Number(x.at_ms) || Date.now())))}</small><small>Saldo ${tlRp(x.sebelum)} menjadi ${tlRp(x.sesudah)}</small></div>
+                      <div class="nom"><b style="color:#b91c1c">- ${tlRp(x.nominal)}</b></div>
+                  </div>`).join('')}</div>` : ''}
+                  <p class="tbk-catatan" style="margin-top:14px"><i class="fa-solid fa-circle-info"></i> Dipotong otomatis dari saldo dompet setiap hari mulai pukul 06.00 WIB. Potongan tetap berjalan walau saldo tidak cukup, jadi saldo bisa menjadi minus. Untuk mengubah nominal, hubungi admin.</p>
                   <div style="margin-top:18px">
                       <div class="tbk-judul-riwayat"><h3>Riwayat Potongan</h3><span>${hariTerpotong} hari</span></div>
                       ${itemHtml || '<div class="tbk-kosong"><i class="fa-regular fa-calendar"></i><p>Potongan pertama dimulai ' + tlTeksTgl(mulai) + '.</p></div>'}
                       ${!tbkTampilSemua && baris.length > BATAS_TAMPIL ? `<button type="button" class="tbk-lagi" id="tbk-semua">Tampilkan semua (${baris.length} hari)</button>` : ''}
                   </div>`;
+              const bi = panel.querySelector('#tbk-isi');
+              if (bi) bi.addEventListener('click', () => { const u = String(window.getRiderUid() || '').trim().toUpperCase(); if (u) tlTampilPopup(u, d); });
               const bs = panel.querySelector('#tbk-semua');
               if (bs) bs.addEventListener('click', () => { tbkTampilSemua = true; tbkGambar(panel, c); });
           }
