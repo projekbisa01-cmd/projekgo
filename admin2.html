@@ -9990,7 +9990,72 @@
             }, 2000);
         };
 
+        // ---------- (17 Des 2026) TOTAL PER SESI + TOTAL SEHARI ----------
+        // Jam mulai masuk hitungan, jam akhir tidak (order jam 10.00 masuk sesi 10.00 - 12.00).
+        const DJ_SESI = [[6, 10], [10, 12], [12, 14], [14, 16], [16, 18], [18, 20], [20, 22]];
+        const djSesiHtml = (jam, tanpaJam, judulTotal) => {
+            const isi = DJ_SESI.map(([a, b]) => {
+                let n = 0; for (let h = a; h < b; h++) n += Number(jam[djPad(h)]) || 0;
+                return { label: `${djPad(a)}.00 - ${djPad(b)}.00 WIB`, n };
+            });
+            const luar = djLuar(jam);
+            const total = isi.reduce((t, x) => t + x.n, 0) + luar + (Number(tanpaJam) || 0);
+            const baris = (label, n) => `
+                    <div class="flex items-center justify-between gap-2 py-1.5 border-b border-slate-100">
+                        <span class="text-[11px] font-bold text-slate-700">${label}</span>
+                        <span class="text-[12px] font-black text-slate-800">${n.toLocaleString('id-ID')}</span>
+                    </div>`;
+            return `
+                <div id="dj-sesi" class="bg-white p-3 rounded-xl border border-slate-100 shadow-sm mb-3">
+                    <p class="text-[10px] font-black text-slate-700 uppercase pb-1.5 border-b border-slate-100">Total Order Per Sesi</p>
+                    ${isi.map(x => baris(x.label, x.n)).join('')}
+                    ${luar ? baris('Di luar jam sesi', luar) : ''}
+                    ${tanpaJam ? baris('Tanpa catatan jam', Number(tanpaJam)) : ''}
+                    <div class="flex items-center justify-between gap-2 mt-2.5 bg-indigo-50 border border-indigo-100 rounded-lg px-3 py-2">
+                        <span class="text-[11px] font-black text-indigo-800">${escDx(judulTotal)}</span>
+                        <span class="text-[16px] font-black text-indigo-700">${total.toLocaleString('id-ID')} order</span>
+                    </div>
+                </div>`;
+        };
+        // Hari selain hari ini: angka diambil dari catatan harian distribusi_jam (1 read per hari, lengkap),
+        // bukan dari contoh 150 order terakhir. Kalau catatannya tidak ada -> null (dipakai cara lama).
+        const djSimpananHari = new Map();   // 'YYYY-MM-DD' -> catatan / null (selama halaman terbuka)
+        const djTglStr = (d) => `${d.getFullYear()}-${djPad(d.getMonth() + 1)}-${djPad(d.getDate())}`;
+        const djAmbilRentang = async (tf, tglPilihan) => {
+            const hariIni = anHariIniStr(), hari = [];
+            const mundur = (n) => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() - n); return djTglStr(d); };
+            let ikutHariIni = false, judul = '';
+            if (tf === 'yesterday') { hari.push(mundur(1)); judul = 'Kemarin'; }
+            else if (tf === '7d' || tf === '30d') { const n = tf === '7d' ? 7 : 30; for (let i = n - 1; i > 0; i--) hari.push(mundur(i)); ikutHariIni = true; judul = n + ' Hari Terakhir'; }
+            else if (tf === 'custom' && /^\d{4}-\d{2}-\d{2}$/.test(tglPilihan || '') && tglPilihan < hariIni) { hari.push(tglPilihan); judul = window.tglIndo(tglPilihan); }
+            else return null;
+            try {
+                djRiwayat.data.forEach(r => djSimpananHari.set(r.tanggal, r));
+                const perlu = hari.filter(t => !djSimpananHari.has(t));
+                if (perlu.length) {
+                    const snap = await getDocs(query(djCol(), where('tanggal', '>=', perlu[0]), where('tanggal', '<=', perlu[perlu.length - 1]), orderBy('tanggal', 'desc'), limit(31)));
+                    perlu.forEach(t => djSimpananHari.set(t, null));
+                    snap.forEach(d => { const r = djBersihkanDok(d); if (r) djSimpananHari.set(r.tanggal, r); });
+                }
+            } catch (e) { console.warn('Catatan jam sibuk gagal dibaca:', e); return null; }
+            const ada = hari.map(t => djSimpananHari.get(t)).filter(Boolean);
+            if (!ada.length) return null;
+            const jam = {}; for (let h = 0; h < 24; h++) jam[djPad(h)] = 0;
+            ada.forEach(r => Object.keys(jam).forEach(k => { jam[k] += r.jam[k] || 0; }));
+            let tanpaJam = 0;
+            if (ikutHariIni) {
+                const selesai = await window.ambilOrderHariIni();
+                const id = new Set(selesai.map(o => o.id).filter(Boolean));
+                const h = djHitung(selesai.map(o => djKeMs(o.admin_created_at)).concat(djOrderBerjalanHariIni().filter(o => !id.has(o.id)).map(o => djKeMs(o.created_at))));
+                Object.keys(jam).forEach(k => { jam[k] += h.jam[k]; }); tanpaJam = h.tanpaJam;
+            }
+            let total = 0; Object.values(jam).forEach(v => { total += v; });
+            return { judul, hasil: { jam, total, tanpaJam }, kosong: hari.length - ada.length };
+        };
+
+        let djUrutRender = 0;
         window.renderAnalisisJam = async (diam) => {
+            const urutan = ++djUrutRender;   // pilihan diganti saat data masih dimuat: hasil lama dibuang
             const container = document.getElementById('jam-container-results');
             const tfSelect = document.getElementById('jam-timeframe');
             const dateInput = document.getElementById('jam-date-custom');
@@ -10010,7 +10075,10 @@
                     <p class="text-[9px] font-bold text-slate-500">Menganalisis Jam Sibuk...</p>
                 </div>`;
 
-            const fetched = await window.getAnalyticsData(tfSelect.value, customDateVal);
+            let catatan = null;
+            try { catatan = await djAmbilRentang(tfSelect.value, customDateVal); } catch (e) { console.warn('Catatan jam sibuk:', e); }
+            const fetched = catatan ? { dataOrder: [], displayDate: catatan.judul, lengkap: true } : await window.getAnalyticsData(tfSelect.value, customDateVal);
+            if (urutan !== djUrutRender) return;
             const dataOrder = fetched.dataOrder;
             const displayDate = fetched.displayDate;
             const hariIniDipilih = displayDate === 'Hari Ini';
@@ -10027,7 +10095,8 @@
             }
 
             const wadahRiwayat = '<div id="dj-riwayat"></div>';
-            if (waktu.length === 0) {
+            const jumlahOrder = catatan ? catatan.hasil.total + catatan.hasil.tanpaJam : waktu.length;
+            if (jumlahOrder === 0) {
                 container.innerHTML = `
                     <div class="bg-indigo-50 rounded-xl p-4 border border-dashed border-indigo-200 text-center mt-2 shadow-sm">
                         <i class="fa-solid fa-clock text-indigo-300 text-2xl mb-2"></i>
@@ -10037,7 +10106,7 @@
                 return;
             }
 
-            const hasil = djHitung(waktu);
+            const hasil = catatan ? catatan.hasil : djHitung(waktu);
             const puncak = djPuncak(hasil.jam);
             const labelJam = (h) => `${djPad(h)}.00 - ${djPad(h + 1)}.00`;
             const peakLabel = puncak.h >= 0 ? labelJam(puncak.h) : 'Tidak Terdeteksi';
@@ -10066,10 +10135,11 @@
                 diLuarRentang ? `${diLuarRentang} order dibagikan di luar jam ${djPad(DJ_JAM_AWAL)}.00–${djPad(DJ_JAM_AKHIR)}.00.` : '',
                 hasil.tanpaJam ? `${hasil.tanpaJam} order tanpa catatan jam dibagikan.` : ''
             ].filter(Boolean).join(' ');
+            if (catatan && catatan.kosong) infoLimit += `<p class="text-[9px] text-slate-500 text-center mt-2 italic">${catatan.kosong} hari belum punya catatan, jadi tidak ikut dihitung.</p>`;
             if (infoTambahan) infoLimit = `<p class="text-[8px] text-slate-500 text-center mt-2 italic">${infoTambahan}</p>` + infoLimit;
             const rincian = hariIniDipilih
                 ? `${waktu.length} order: ${waktu.length - jumlahBerjalan} selesai + ${jumlahBerjalan} sedang berjalan`
-                : `${waktu.length} order`;
+                : `${jumlahOrder} order`;
 
             container.innerHTML = `
                 <div class="bg-indigo-50 rounded-xl p-3 border border-indigo-100 shadow-sm mb-3">
@@ -10077,6 +10147,7 @@
                     <p class="text-xl font-black text-indigo-600">${peakLabel}</p>
                     <p class="text-[9px] font-bold text-indigo-500 mt-0.5">Terdapat ${puncak.n} orderan dibagikan pada jam ini.</p>
                 </div>
+                ${djSesiHtml(hasil.jam, hasil.tanpaJam, 'Total ' + (hariIniDipilih ? 'hari ini' : displayDate === 'Kemarin' ? 'kemarin' : displayDate))}
                 <div class="bg-white p-3 rounded-xl border border-slate-100 shadow-sm">
                     <p class="text-[10px] font-black text-slate-700 uppercase border-b border-slate-100 pb-1.5">Distribusi Order Per Jam: ${escDx(displayDate)}</p>
                     <p class="text-[8px] font-bold text-slate-400 mt-1 mb-3">Berdasarkan jam admin membagikan order (${rincian}).</p>
