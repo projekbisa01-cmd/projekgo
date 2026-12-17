@@ -6198,6 +6198,7 @@
         let newShiftRiders = [];
         let mainQueueRiders = [];
         let allGlobalOrders = [];
+        const antreSiap = { order: false, status: false };   // (17 Des 2026) lihat antreBolehTulis
         let allDailyOrders = []; 
         let allRiders = []; 
         let allRiderBalances = []; 
@@ -10781,6 +10782,7 @@
         function startRiderListener() {
             const statusCol = collection(db, 'status_rider_aktif');
             onSnapshot(statusCol, (snapshot) => {
+                if (!snapshot.metadata.fromCache) antreSiap.status = true;
                 snapshot.docChanges().forEach((change) => {
                     const data = bersihStatusRider(change.doc.data());
                     const uid = change.doc.id;
@@ -11553,18 +11555,27 @@
             return true;
         }
 
-        function updateMainQueueUI() {
-            const container = document.getElementById('rider-queue-list');
-            const countEl = document.getElementById('stat-online-riders');
-            const busyUids = new Set(allGlobalOrders.filter(o => (o.status === 'assigned' || o.status === 'processing')).map(o => o.rider_uid));
-            let availableMainQueue = mainQueueRiders.filter(r => !busyUids.has(r.uid));
-            // Rider yang baru selesai order & belum diperbarui aplikasinya: tahan dulu (lihat catatan di atas)
-            availableMainQueue = availableMainQueue.filter(r => !dxMasihTransisiSelesai(r));
-
-            const infoMainEl = document.getElementById('info-count-main');
-            if (infoMainEl) infoMainEl.innerText = availableMainQueue.length;
-
-            // SINKRONISASI ANGKA ANTREAN (QUEUE NUMBER) KE DATABASE
+        // ===== (17 Des 2026) KAPAN NOMOR ANTREAN BOLEH DITULIS =====
+        // Dulu nomor langsung ditulis begitu daftar rider datang, padahal data order belum datang. Akibatnya rider yang
+        // sedang membawa order sempat tampil di nomor 1, 2, dst. di HP semua rider setiap kali aplikasi admin dibuka.
+        // Sekarang: ditulis hanya setelah daftar rider DAN order sama-sama datang dari server, perangkat online, dan tanggal
+        // perangkat benar. Perubahan beruntun digabung (jeda 0,8 detik, paling lama 3 detik) supaya nomor tidak bolak-balik.
+        function antreBolehTulis() {
+            if (!antreSiap.order || !antreSiap.status || !navigator.onLine) return false;
+            const selisih = (window.__jamAdmin && window.__jamAdmin.selisihMs) || 0;
+            return kunciTglWib(new Date()) === kunciTglWib(new Date(Date.now() - selisih));
+        }
+        let antreTimer = null, antreSejak = 0, antreDaftar = [];
+        function jadwalTulisAntrean(daftar) {
+            antreDaftar = daftar;   // selalu daftar terbaru
+            if (!antreBolehTulis()) return;
+            const kini = Date.now();
+            if (!antreSejak) antreSejak = kini;
+            clearTimeout(antreTimer);
+            antreTimer = setTimeout(() => { antreSejak = 0; if (antreBolehTulis()) tulisNomorAntrean(antreDaftar); }, Math.min(800, Math.max(0, antreSejak + 3000 - kini)));
+        }
+        window.addEventListener('online', () => setTimeout(() => { try { updateMainQueueUI(); } catch (e) {} }, 4000));
+        function tulisNomorAntrean(availableMainQueue) {
             try {
                 const batch = writeBatch(db);
                 let hasQueueUpdates = false;
@@ -11626,6 +11637,21 @@
             } catch (e) {
                 console.warn("Queue update error:", e);
             }
+        }
+
+        function updateMainQueueUI() {
+            const container = document.getElementById('rider-queue-list');
+            const countEl = document.getElementById('stat-online-riders');
+            const busyUids = new Set(allGlobalOrders.filter(o => (o.status === 'assigned' || o.status === 'processing')).map(o => o.rider_uid));
+            let availableMainQueue = mainQueueRiders.filter(r => !busyUids.has(r.uid));
+            // Rider yang baru selesai order & belum diperbarui aplikasinya: tahan dulu (lihat catatan di atas)
+            availableMainQueue = availableMainQueue.filter(r => !dxMasihTransisiSelesai(r));
+
+            const infoMainEl = document.getElementById('info-count-main');
+            if (infoMainEl) infoMainEl.innerText = availableMainQueue.length;
+
+            // SINKRONISASI ANGKA ANTREAN (QUEUE NUMBER) KE DATABASE: lihat tulisNomorAntrean di atas
+            jadwalTulisAntrean(availableMainQueue);
             // AKHIR SINKRONISASI ANGKA ANTREAN
 
             if(countEl) countEl.innerText = availableMainQueue.length;
@@ -13492,6 +13518,7 @@
             const q = query(ordersCol, where("status", "in", ["assigned", "processing", "missed", "unassigned"]));
             
             onSnapshot(q, (snapshot) => {
+                if (!snapshot.metadata.fromCache) antreSiap.order = true;   // (17 Des 2026) nomor antrean baru boleh ditulis setelah data order lengkap
                 const newGlobalOrders = [];
                 let hasNewOrder = false;
 
