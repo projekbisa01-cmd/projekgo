@@ -15551,6 +15551,12 @@
                     else if (rvSp2 && rvSp2.type === 'Tunai') rvBadge = '<span class="rv-dbadge rv-dcash">Cash</span>';
                     else rvBadge = '<span class="rv-dbadge">Belum tercatat</span>'; // tidak ada catatan: jangan dianggap Cash
                 }
+                // (20 Des 2026) Tombol "Ubah" cara bayar: order selesai hari ini & kemarin
+                if (rvBadge && clickHandler && typeof window.ubBoleh === 'function' && window.ubBoleh(item.id, infoItem[index].tgl)) {
+                    const ubSp = pembayaranPerIndex[index] || {};
+                    const ubTombol = `<button type="button" class="ub-btn" data-ub-id="${escRiwayat(item.id)}" data-ub-nama="${escRiwayat(namaPelanggan)}" data-ub-jam="${escRiwayat(rvJam)}" data-ub-jam24="${escRiwayat(infoItem[index].jam)}" data-ub-tgl="${escRiwayat(infoItem[index].tgl)}" data-ub-total="${Math.round(kotor + tambahan)}" data-ub-tipe="${ubSp.type === 'Transfer' || ubSp.type === 'Tunai' ? ubSp.type : ''}" data-ub-nom="${Math.max(0, Math.round(Number(ubSp.nominal) || 0))}" data-ub-k="${escRiwayat(ubSp._k || '')}" onclick="event.stopPropagation(); window.ubBuka(this)"><i class="fa-solid fa-pen"></i> Ubah</button>`;
+                    rvBadge = rvBadge.indexOf('<div class="rv-dbaris-bukti">') === 0 ? rvBadge.replace(/<\/div>$/, () => ubTombol + '</div>') : `<div class="rv-dbaris-bukti">${rvBadge}${ubTombol}</div>`;
+                }
                 const rvAngka = netDisplay.indexOf('<') === 0 ? netDisplay : netDisplay.replace(/^Rp\s*/, '');
                 // (24 Okt 2026) Bintang yang rider berikan ke pelanggan (disimpan di HP, angka 1-5 saja)
                 const rvBintangPel = isDone && typeof window.npBintangRiwayat === 'function' ? window.npBintangRiwayat(item) : 0;
@@ -34117,6 +34123,126 @@ window.PembuatQR = PembuatQR;
         }).catch(function () { gagal = true; gambar(); });
     };
     document.addEventListener('visibilitychange', function () { if (!document.hidden) { gambar(); if (uidP && !henti) window.thMulai(uidP); } });
+})();
+</script>
+<!-- ===================== (20 Des 2026) UBAH CARA BAYAR DI RIWAYAT ORDER =====================
+     Hanya order selesai hari ini & kemarin. Yang berubah HANYA catatan Cash / Transfer (users/<UID>/daily_orders/<id>:
+     payment_method, payment_nominal, payment_ubah_at). Ongkir, potongan adm, dan saldo tidak tersentuh (dijaga rules).
+     Biaya: 1 write per perubahan. -->
+<style id="ub-css">
+    .ub-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--rv-line, #D6D3D1); background: transparent; color: var(--rv-ink2, #44403C); font-size: 13px; font-weight: 700; line-height: 1.3; }
+    .ub-btn i { font-size: 11px; }
+    .ub-pop { position: fixed; inset: 0; z-index: 2147482000; display: flex; align-items: flex-end; justify-content: center; background: rgba(15, 23, 42, .55); }
+    .ub-pop[hidden] { display: none; }
+    .ub-kotak { width: 100%; max-width: 480px; max-height: 92vh; overflow-y: auto; box-sizing: border-box; padding: 20px 18px calc(18px + env(safe-area-inset-bottom)); border-radius: 22px 22px 0 0; background: #fff; color: #1C1917; }
+    .ub-kotak h2 { margin: 0; font-size: 18px; font-weight: 800; }
+    .ub-kotak .ub-sub { margin: 4px 0 14px; font-size: 13.5px; line-height: 1.5; color: #57534E; overflow-wrap: anywhere; }
+    .ub-pilih { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .ub-pilih button { min-height: 56px; border-radius: 14px; border: 2px solid #E7E5E4; background: #fff; color: #44403C; font-size: 15px; font-weight: 800; }
+    .ub-pilih button[aria-pressed="true"] { border-color: #C2410C; background: #FFF7ED; color: #9A3412; }
+    .ub-kotak label { display: block; margin: 14px 0 6px; font-size: 13px; font-weight: 700; color: #57534E; }
+    .ub-kotak input { width: 100%; box-sizing: border-box; min-height: 50px; padding: 0 14px; border-radius: 12px; border: 1.5px solid #D6D3D1; background: #fff; color: #1C1917; font-size: 17px; font-weight: 800; }
+    .ub-galat { margin: 10px 0 0; font-size: 13.5px; font-weight: 700; line-height: 1.45; color: #B91C1C; }
+    .ub-galat:empty { display: none; }
+    .ub-catat { margin: 12px 0 0; font-size: 12.5px; line-height: 1.5; color: #57534E; }
+    .ub-aksi { display: grid; grid-template-columns: 1fr 1.6fr; gap: 10px; margin-top: 16px; }
+    .ub-aksi button { min-height: 50px; border-radius: 14px; border: 1.5px solid #D6D3D1; background: #fff; color: #1C1917; font-size: 15px; font-weight: 800; }
+    .ub-aksi button.ub-utama { border-color: #C2410C; background: #C2410C; color: #fff; }
+    .ub-aksi button:disabled { opacity: .5; }
+    body.dark-mode .ub-btn { border-color: #475569; color: #e2e8f0; }
+    body.dark-mode .ub-kotak { background: #1e293b; color: #f8fafc; }
+    body.dark-mode .ub-kotak .ub-sub, body.dark-mode .ub-kotak label, body.dark-mode .ub-catat { color: #cbd5e1; }
+    body.dark-mode .ub-pilih button, body.dark-mode .ub-aksi button:not(.ub-utama), body.dark-mode .ub-kotak input { background: #0f172a; border-color: #475569; color: #f8fafc; }
+    body.dark-mode .ub-pilih button[aria-pressed="true"] { border-color: #fb923c; background: #431407; color: #fed7aa; }
+    body.dark-mode .ub-galat { color: #fca5a5; }
+</style>
+<div id="ub-pop" class="ub-pop" hidden role="dialog" aria-modal="true" aria-labelledby="ub-judul">
+    <div class="ub-kotak">
+        <h2 id="ub-judul">Ubah cara bayar</h2>
+        <p class="ub-sub" id="ub-sub"></p>
+        <div class="ub-pilih">
+            <button type="button" id="ub-tunai" aria-pressed="false">Cash</button>
+            <button type="button" id="ub-tf" aria-pressed="false">Transfer</button>
+        </div>
+        <div id="ub-nomwrap" hidden><label for="ub-nom">Nominal transfer masuk</label><input id="ub-nom" type="text" inputmode="numeric" autocomplete="off" maxlength="13" placeholder="0"></div>
+        <p class="ub-galat" id="ub-galat" role="alert"></p>
+        <p class="ub-catat">Hanya catatan cara bayar yang berubah. Ongkir, pendapatan, dan saldo tetap sama.</p>
+        <div class="ub-aksi"><button type="button" id="ub-batal">Batal</button><button type="button" id="ub-simpan" class="ub-utama">Simpan</button></div>
+    </div>
+</div>
+<script>
+(function ubahCaraBayar() {
+    var $u = function (id) { return document.getElementById(id); };
+    var ID_OK = /^[A-Za-z0-9_-]{1,128}$/, MAKS = 100000000;
+    var kini = null, pilih = '', sibuk = false;
+    function rp(n) { return 'Rp ' + Math.round(Number(n) || 0).toLocaleString('id-ID'); }
+    function angka() { var n = parseInt(String($u('ub-nom').value).replace(/[^0-9]/g, ''), 10); return isFinite(n) ? n : 0; }
+    function toast(t) { if (typeof window.showCustomToast === 'function') window.showCustomToast(t); }
+    window.ubBoleh = function (id, tgl) {
+        return ID_OK.test(String(id || '')) && (tgl === getJakartaDateString() || tgl === getJakartaDateString(-1));
+    };
+    function gambar() {
+        $u('ub-tunai').setAttribute('aria-pressed', pilih === 'Tunai'); $u('ub-tf').setAttribute('aria-pressed', pilih === 'Transfer');
+        $u('ub-nomwrap').hidden = pilih !== 'Transfer';
+        $u('ub-simpan').disabled = sibuk || !pilih; $u('ub-simpan').textContent = sibuk ? 'Menyimpan...' : 'Simpan';
+    }
+    window.ubBuka = function (el) {
+        var d = el.dataset;
+        if (sibuk || !window.ubBoleh(d.ubId, d.ubTgl)) return;
+        kini = { id: d.ubId, nama: d.ubNama || 'Pelanggan', tgl: d.ubTgl, jam: d.ubJam || '', jam24: d.ubJam24 || '', tipe: d.ubTipe || '', nom: Number(d.ubNom) || 0, total: Number(d.ubTotal) || 0, k: d.ubK || '' };
+        pilih = kini.tipe; $u('ub-galat').textContent = '';
+        $u('ub-sub').textContent = kini.nama + ' \u00b7 ' + kini.jam + ' \u00b7 sekarang tercatat ' + (kini.tipe === 'Transfer' ? 'Transfer' + (kini.nom ? ' ' + rp(kini.nom) : '') : (kini.tipe === 'Tunai' ? 'Cash' : 'belum ada'));
+        $u('ub-nom').value = (kini.nom || kini.total).toLocaleString('id-ID');
+        gambar(); $u('ub-pop').hidden = false;
+    };
+    function tutup() { if (sibuk) return; $u('ub-pop').hidden = true; kini = null; }
+    // Catatan di HP dipakai menu "Riwayat Transfer" & tombol "Minta bukti": disamakan dengan yang baru
+    function samakanHp(uid, o, tipe, nom) {
+        var kunci = '', awal = 'pay_' + uid + '_';
+        if (o.k && o.k.indexOf(awal) === 0 && localStorage.getItem(o.k)) kunci = o.k;
+        for (var i = 0; !kunci && i < localStorage.length; i++) {
+            var k = localStorage.key(i); if (!k || k.indexOf(awal) !== 0) continue;
+            try { if ((JSON.parse(localStorage.getItem(k)) || {}).dailyId === o.id) kunci = k; } catch (e) {}
+        }
+        var isi = {};
+        if (kunci) { try { isi = JSON.parse(localStorage.getItem(kunci)) || {}; } catch (e) { isi = {}; } }
+        else {
+            kunci = awal + o.id;
+            isi = { timestamp: Date.now(), orderName: String(o.nama).replace(/['"\\]/g, ''), dateStr: o.tgl, timeStr: o.jam24 || '', orderId: '', phone: '' };
+        }
+        if (isi.type !== tipe) delete isi.bukti_diminta;
+        isi.type = tipe; isi.nominal = nom; isi.dailyId = o.id;
+        localStorage.setItem(kunci, JSON.stringify(isi));
+    }
+    async function simpan() {
+        if (!kini || sibuk || !pilih) return;
+        var o = kini, tipe = pilih, nom = tipe === 'Transfer' ? angka() : 0, g = $u('ub-galat');
+        if (tipe === 'Transfer' && (nom < 1000 || nom > MAKS)) { g.textContent = 'Isi nominal transfer yang benar, minimal Rp 1.000.'; return; }
+        if (tipe === o.tipe && nom === (o.tipe === 'Transfer' ? o.nom : 0)) { tutup(); return; }
+        if (navigator.onLine === false) { g.textContent = 'Tidak ada internet. Coba lagi setelah sinyal kembali.'; return; }
+        g.textContent = ''; sibuk = true; gambar();
+        try {
+            var uid = window.getRiderUid(); if (!uid) throw new Error('belum login');
+            var m = await import('https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js');
+            var janji = m.updateDoc(m.doc(m.getFirestore(), 'artifacts', 'onbid-2f87a', 'users', uid, 'daily_orders', o.id),
+                { payment_method: tipe, payment_nominal: nom, payment_ubah_at: m.serverTimestamp() });
+            var hasil = await Promise.race([janji.then(function () { return 'ok'; }), new Promise(function (r) { setTimeout(function () { r('lama'); }, 15000); })]);
+            try { samakanHp(uid, o, tipe, nom); } catch (e) { console.warn('[Cara bayar] catatan HP', e && e.name); }
+            sibuk = false; tutup();
+            toast(hasil === 'ok' ? 'Cara bayar diubah ke ' + (tipe === 'Tunai' ? 'Cash' : 'Transfer ' + rp(nom)) : 'Sinyal lambat. Perubahan dikirim otomatis saat sinyal kembali.');
+            if (hasil === 'lama') janji.catch(function () { toast('Perubahan cara bayar ditolak. Coba lagi.'); });
+            if (typeof window.renderTransferHistory === 'function') { try { window.renderTransferHistory(); } catch (e) {} }
+        } catch (e) {
+            console.warn('[Cara bayar]', e && (e.code || e.message));
+            sibuk = false; gambar();
+            g.textContent = e && e.code === 'permission-denied' ? 'Belum bisa diubah untuk order ini. Hubungi admin.' : 'Gagal menyimpan. Periksa internet lalu coba lagi.';
+        }
+    }
+    $u('ub-tunai').addEventListener('click', function () { pilih = 'Tunai'; gambar(); });
+    $u('ub-tf').addEventListener('click', function () { pilih = 'Transfer'; gambar(); });
+    $u('ub-nom').addEventListener('input', function () { $u('ub-galat').textContent = ''; var n = angka(); this.value = n ? Math.min(n, MAKS).toLocaleString('id-ID') : ''; });
+    $u('ub-batal').addEventListener('click', tutup); $u('ub-simpan').addEventListener('click', simpan);
+    $u('ub-pop').addEventListener('click', function (e) { if (e.target === this) tutup(); });
 })();
 </script>
 </body>
