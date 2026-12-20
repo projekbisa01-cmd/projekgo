@@ -9134,7 +9134,7 @@
         };
 
         window.selectDailyDate = function(dateKey) {
-            if (dateKey !== window.activeDailyDateKey && typeof window.rvfReset === 'function') window.rvfReset();   // (15 Des 2026) ganti tanggal: filter kembali ke Semua
+            if (dateKey !== window.activeDailyDateKey && typeof window.rvfGantiHari === 'function') window.rvfGantiHari();   // (20 Des 2026) ganti tanggal: filter kembali ke Semua, kecuali Transfer (tetap, menghitung tanggal yang dipilih)
             window.activeDailyDateKey = dateKey;
             window.renderDailyDatePills(); // Re-render agar warna tombol berubah
 
@@ -15289,6 +15289,7 @@
             if (!container) return; 
             if (data.length === 0) { 
                 container.innerHTML = `<div class="p-8 text-center" id="empty-history-msg"><p class="text-[10px] text-gray-400 font-medium">Belum ada riwayat trip</p></div>`; 
+                if (containerId === 'tab-daily-history-list' && typeof window.rvfTerapkan === 'function') window.rvfTerapkan();   // (20 Des 2026) hari kosong: ringkasan hari sebelumnya jangan tertinggal
                 return; 
             }
             
@@ -15655,8 +15656,6 @@
                     kartuRvf.dataset.rvfTf = String(spRvf && spRvf.type === 'Transfer' ? Math.max(0, Math.round(Number(spRvf.nominal) || 0)) : 0);
                 }
             });
-            if (containerId === 'tab-daily-history-list' && typeof window.rvfTerapkan === 'function') window.rvfTerapkan();
-
             // Hapus elemen yang sudah tidak ada
             Array.from(container.children).forEach(child => {
                 if (child.id && child.id.startsWith('hist-')) {
@@ -15665,6 +15664,8 @@
                     }
                 }
             });
+            // (20 Des 2026) dihitung SETELAH kartu hari sebelumnya dihapus; dulu sebelum, jadi angka dua hari bisa tercampur
+            if (containerId === 'tab-daily-history-list' && typeof window.rvfTerapkan === 'function') window.rvfTerapkan();
         }
         function renderWeeklyHistoryList() {
             const container = document.getElementById('weekly-history-list'); if(!container) return null;
@@ -33611,7 +33612,9 @@ window.PembuatQR = PembuatQR;
         r.append(el('div', 'rvf-r1', tampil + ' order dibayar tunai'), baris('Ongkir + tambahan dari pelanggan', rp(ongkir)), baris('Pendapatan bersih kamu', rp(bersih)));
         r.appendChild(el('div', 'rvf-catat', 'Cocokkan dengan uang tunai yang kamu terima dari pelanggan. Belanjaan pelanggan tidak termasuk.'));
       } else if (aktif === 'tf') {
-        r.append(el('div', 'rvf-r1', tampil + ' order dibayar transfer'), baris('Transfer masuk (yang tercatat)', rp(tf)), baris('Ongkir + tambahan', rp(ongkir)), baris('Pendapatan bersih kamu', rp(bersih)));
+        // (20 Des 2026) hanya transfer yang tercatat di tanggal yang dipilih; ongkir + pendapatan bersih tidak ditampilkan di kartu ini
+        var tglTf = teksTanggal();
+        r.append(el('div', 'rvf-r1', tampil + ' order dibayar transfer' + (tglTf ? ', ' + tglTf : '')), baris('Transfer masuk (yang tercatat)', rp(tf)));
         r.appendChild(el('div', 'rvf-catat', tfKosong ? (tfKosong + ' transfer belum dicatat nominalnya. Cek mutasi rekening kamu.') : 'Cocokkan dengan mutasi di rekening kamu.'));
       } else if (aktif === 'belum') {
         r.append(el('div', 'rvf-r1', tampil + ' order belum dicatat cara bayarnya'), el('div', 'rvf-catat', 'Ingat-ingat lagi: pelanggan bayar tunai atau transfer? Supaya hitungan di rumah tidak meleset.'));
@@ -33623,6 +33626,11 @@ window.PembuatQR = PembuatQR;
       r.hidden = false;
     };
     window.rvfReset = function () { aktif = 'semua'; };
+    window.rvfGantiHari = function () { if (aktif !== 'tf') aktif = 'semua'; };
+    function teksTanggal() {
+      var p = String(window.activeDailyDateKey || '').split('-'), d = new Date(p[2], p[0] - 1, p[1]);
+      return isNaN(d.getTime()) ? '' : d.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long' });
+    }
     document.addEventListener('click', function (e) {
       var b = e.target && e.target.closest ? e.target.closest('#rvf-bar button[data-rvf]') : null;
       if (!b) return;
