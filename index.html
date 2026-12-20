@@ -2100,6 +2100,15 @@
   (function () {
     var c = { uid: null, janji: null, ts: 0 };
     var UMUR = 30 * 60 * 1000;
+    // (20 Des 2026) Saat sinyal lambat, Firebase memberi SALINAN KOSONG dari HP seolah data tidak ada. Dulu itu dianggap
+    // "rekening belum diisi" sehingga pop up muncul terus dan nota tanpa rekening. Sekarang salinan HP hanya dipercaya kalau
+    // rekeningnya lengkap; selain itu ditanyakan dulu ke server (kalau gagal: jangan menyimpulkan apa pun).
+    function rekOk(d) { return !!(d && d.bank_name === 'BCA' && d.bank_account && d.bank_account_name); }
+    function bisaDipercaya(s) { return !(s.metadata && s.metadata.fromCache) || (s.exists() && rekOk(s.data())); }
+    window.pakaiProfilRider = function (uid, s) {
+      c.uid = String(uid || '').trim().toUpperCase(); c.ts = Date.now(); c.janji = Promise.resolve(s);
+      window._profilRiderData = s.exists() ? s.data() : null;
+    };
     window.snapProfilRider = function (uid, paksa) {
       var u = String(uid || '').trim().toUpperCase();
       if (!u) return Promise.reject(new Error('uid kosong'));
@@ -2109,7 +2118,9 @@
       var j = (async function () {
         var m = await import('https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js');
         var pid = (typeof firebaseConfig !== 'undefined' && firebaseConfig.projectId) || 'onbid-2f87a';
-        var s = await m.getDoc(m.doc(m.getFirestore(), 'artifacts', pid, 'public', 'data', 'rider_profiles', u));
+        var refP = m.doc(m.getFirestore(), 'artifacts', pid, 'public', 'data', 'rider_profiles', u);
+        var s = await m.getDoc(refP);
+        if (!bisaDipercaya(s)) s = await m.getDocFromServer(refP);
         try {
           var d = s.exists() ? s.data() : null;
           window._profilRiderData = d;
@@ -2139,8 +2150,14 @@
         pantau.stop = m.onSnapshot(m.doc(m.getFirestore(), 'artifacts', pid, 'public', 'data', 'rider_profiles', u), function (s) {
           if (pantau.uid !== u) return;
           var d = s.exists() ? s.data() : null;
-          c.uid = u; c.ts = Date.now(); c.live = true; c.janji = Promise.resolve(s);
-          window._profilRiderData = d;
+          var pasti = bisaDipercaya(s);
+          if (!pasti && !d) return;   // salinan kosong di HP: tunggu jawaban server
+          if (pasti) { c.uid = u; c.ts = Date.now(); c.live = true; c.janji = Promise.resolve(s); }
+          if (pasti || !window._profilRiderData) window._profilRiderData = d;
+          // Data rekening yang benar sudah datang: isi nota & tutup pop up rekening yang terlanjur terbuka (0 read)
+          if (pasti && rekOk(d) && String(window.currentRiderBankAccount || '') !== String(d.bank_account)) {
+            try { if (typeof window.checkRiderBankInfo === 'function') window.checkRiderBankInfo(u); } catch (e) {}
+          }
           try { if (d && typeof d.ulasan_kode === 'string' && /^[A-Za-z0-9]{10,32}$/.test(d.ulasan_kode)) localStorage.setItem('rider_ulasan_kode_' + u, d.ulasan_kode); } catch (e) {}
           var dokBaru = '';
           try { dokBaru = JSON.stringify((d && d.dokumen) || null); } catch (e) {}
@@ -7398,6 +7415,19 @@
             document.getElementById('bank-step-2').classList.add('hidden');
             document.getElementById('bank-step-1').classList.remove('hidden');
         };
+        // (20 Des 2026) Server menolak karena rekening sudah pernah disimpan: ambil data aslinya dari server, tutup pop up.
+        window.rekeningSudahAda = async function(uid) {
+            try {
+                const m = await import('https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js');
+                const pid = typeof firebaseConfig !== 'undefined' ? firebaseConfig.projectId : "onbid-2f87a";
+                const s = await m.getDocFromServer(m.doc(m.getFirestore(), 'artifacts', pid, 'public', 'data', 'rider_profiles', String(uid).trim().toUpperCase()));
+                if (!s.exists() || !window.rekeningLengkap(s.data())) return false;
+                window.pakaiProfilRider(uid, s);
+                await window.checkRiderBankInfo(uid);
+                if (typeof window.showCustomToast === 'function') window.showCustomToast('Rekening kamu sudah tersimpan, tidak perlu diisi lagi.');
+                return true;
+            } catch (e) { console.warn('[Rekening] cek ulang', e && e.code); return false; }
+        };
         // Rekening dianggap sudah diisi kalau BCA dengan nomor & nama lengkap (data BRI lama harus diisi ulang)
         window.rekeningLengkap = function(d) { return !!(d && d.bank_name === 'BCA' && d.bank_account && d.bank_account_name); };
         window.bukaFormRekening = function() {
@@ -7453,6 +7483,7 @@
 
             } catch (e) {
                 console.error(e);
+                if (e && e.code === 'permission-denied' && await window.rekeningSudahAda(window.getRiderUid())) return;
                 alert(e && e.code === 'permission-denied' ? 'Rekening sudah pernah disimpan dan tidak bisa diubah. Hubungi admin kalau ada yang salah.' : 'Gagal menyimpan rekening. Periksa internet lalu coba lagi.');
             } finally {
                 if (btn) {
@@ -18489,6 +18520,7 @@
                   }
               } catch (e) {
                   console.error(e);
+                  if (e && e.code === 'permission-denied' && await window.rekeningSudahAda(window.getRiderUid())) return;
                   alert(e && e.code === 'permission-denied' ? 'Rekening sudah pernah disimpan dan tidak bisa diubah. Hubungi admin kalau ada yang salah.' : 'Gagal menyimpan rekening. Periksa internet lalu coba lagi.');
               } finally {
                   if (btn) {
