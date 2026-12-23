@@ -4053,6 +4053,8 @@
                     <p class="rv-tp-sub">Jangan ditutup sebelum selesai</p>
                 </div>
             </div>
+            <!-- (23 Des 2026) ke Beranda sebentar, order tetap berjalan -->
+            <button type="button" class="tb-ke-beranda" onclick="window.tbKeBeranda && window.tbKeBeranda()" aria-label="Ke Beranda, order tetap berjalan"><i class="fa-solid fa-house" aria-hidden="true"></i>Beranda</button>
             <span class="rv-tb-chip" id="rv-tb-langkah">Langkah 1 dari 2</span>
         </header>
 
@@ -11736,6 +11738,11 @@
                 if (!(kk && kk.terbuka()) && typeof window.raporTutupSatu === 'function' && window.raporTutupSatu()) {
                     // (23 Des 2026) halaman Rapor Mingguan terbuka -> tombol kembali cukup menutupnya
                     if (!dariAndroid) { try { window.history.pushState({page: 'rapor'}, '', location.href); } catch (e) {} }
+                    return true;
+                }
+                if (!(kk && kk.terbuka()) && typeof window.tbTutupSatu === 'function' && window.tbTutupSatu()) {
+                    // (23 Des 2026) layar order sedang disembunyikan (rider ke Beranda) -> tombol kembali membuka lagi layar order
+                    if (!dariAndroid) { try { window.history.pushState({page: 'tb'}, '', location.href); } catch (e) {} }
                     return true;
                 }
                 if (!(kk && kk.terbuka()) && typeof window.npTutupSatu === 'function' && window.npTutupSatu()) {
@@ -34616,5 +34623,113 @@ window.PembuatQR = PembuatQR;
     setTimeout(gambarTanda, 4000);
 })();
 </script>
+<!-- (23 Des 2026) KE BERANDA SAAT ORDER BERJALAN
+     - Tombol "Beranda" di layar Tugas Berjalan: layar order hanya DISEMBUNYIKAN (kelas tb-kecil), ordernya tetap berjalan.
+       Kelas "hidden" tidak disentuh, jadi semua kode lama tetap menganggap order sedang tampil (pop up lain tetap ditahan,
+       pembatalan/penarikan order tetap terdeteksi).
+     - Di Beranda: kartu oranye (nama pelanggan + hitung mundur 5:00 + "Kembali ke order"). Setelah 5 menit layar order terbuka lagi.
+     - Selama order berjalan: saklar ON/OFF dan tombol Keluar akun ditahan. Tombol kembali HP = kembali ke order.
+     - Tidak membaca/menulis Firebase. -->
+<style>
+    #active-order-overlay.tb-kecil { display: none !important; }
+    .tb-ke-beranda { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 10px; border: 0; border-radius: 10px; background: #fff; color: #1c1917; font-size: 12px; font-weight: 800; box-shadow: 0 1px 4px rgba(0,0,0,.15); }
+    .tb-ke-beranda:active { transform: scale(.96); }
+    .tb-kartu { position: fixed; left: 12px; right: 12px; z-index: 9975; max-width: 30rem; margin: 0 auto; display: flex; align-items: center; gap: 10px; background: #fff; border: 2px solid #f97316; border-radius: 18px; padding: 10px 10px 10px 12px; box-shadow: 0 10px 28px rgba(0,0,0,.20); }
+    .tb-kartu[hidden] { display: none; }
+    .tb-kartu > i { flex: none; width: 40px; height: 40px; border-radius: 12px; background: #fff7ed; color: #ea580c; display: grid; place-items: center; font-size: 17px; }
+    .tb-kartu p { flex: 1; min-width: 0; margin: 0; font-size: 12px; line-height: 1.35; color: #57534e; }
+    .tb-kartu p b { display: block; font-size: 14px; font-weight: 800; color: #1c1917; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tb-kartu p em { font-style: normal; font-weight: 800; color: #c2410c; font-variant-numeric: tabular-nums; }
+    .tb-kartu button { flex: none; min-height: 44px; padding: 0 12px; border: 0; border-radius: 12px; background: #ea580c; color: #fff; font-size: 13px; font-weight: 800; }
+    body.tb-mini .rp-beranda { display: none !important; }
+    .tb-info { position: absolute; left: 12px; right: 12px; top: 62px; z-index: 20; display: flex; gap: 10px; align-items: center; background: #1c1917; color: #fff; border-radius: 14px; padding: 10px 12px; font-size: 13px; font-weight: 700; line-height: 1.4; box-shadow: 0 8px 20px rgba(0,0,0,.25); }
+    .tb-info[hidden] { display: none; }
+    body.dark-mode .tb-kartu { background: #1e293b; border-color: #f97316; }
+    body.dark-mode .tb-kartu p { color: #cbd5e1; } body.dark-mode .tb-kartu p b { color: #f8fafc; } body.dark-mode .tb-kartu > i { background: #431407; color: #fdba74; }
+</style>
+<div class="tb-kartu" id="tb-kartu" hidden role="status" aria-live="polite">
+    <i class="fa-solid fa-motorcycle" aria-hidden="true"></i>
+    <p><b id="tb-kartu-judul">Order masih berjalan</b>Kembali otomatis dalam <em id="tb-kartu-waktu">5:00</em></p>
+    <button type="button" id="tb-kartu-kembali">Kembali ke order</button>
+</div>
+<script>
+(function () {
+    var BATAS = 5 * 60 * 1000;
+    var S = { sampai: 0, jam: null };
+    var $ = function (id) { return document.getElementById(id); };
+    function ov() { return $('active-order-overlay'); }
+    function orderJalan() { var o = ov(); return !!(o && !o.classList.contains('hidden')); }
+    function kecil() { var o = ov(); return !!(o && o.classList.contains('tb-kecil')); }
+    function toast(t) { try { if (typeof window.showCustomToast === 'function') window.showCustomToast(t); } catch (e) {} }
+    function getar() { try { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch (e) {} }
+    function posisi() {   // kartu di bawah bar atas Beranda; di halaman lain di atas layar
+        var k = $('tb-kartu'), h = document.querySelector('#page-home > header'), atas = 10;
+        if (h && h.offsetParent !== null) { var b = h.getBoundingClientRect(); if (b.bottom > 0) atas = Math.round(b.bottom) + 8; }
+        if (k) k.style.top = 'calc(env(safe-area-inset-top, 0px) + ' + Math.max(atas, 10) + 'px)';
+    }
+    function tik() {
+        if (!kecil() || !orderJalan()) { bersihkan(); return; }
+        var sisa = S.sampai - Date.now();
+        if (sisa <= 0) { kembali(true); return; }
+        var d = Math.ceil(sisa / 1000);
+        $('tb-kartu-waktu').textContent = Math.floor(d / 60) + ':' + String(d % 60).padStart(2, '0');
+        posisi();
+    }
+    function bersihkan() {   // order selesai/dibatalkan saat layar disembunyikan, atau rider kembali
+        if (S.jam) { clearInterval(S.jam); S.jam = null; }
+        var o = ov(); if (o) o.classList.remove('tb-kecil');
+        var k = $('tb-kartu'); if (k) k.hidden = true;
+        document.body.classList.remove('tb-mini');
+    }
+    function kembali(otomatis) {
+        bersihkan();
+        if (!orderJalan()) return;
+        if (otomatis) {
+            getar();
+            var o = ov(), info = $('tb-info');
+            if (o && !info) { info = document.createElement('div'); info.id = 'tb-info'; info.className = 'tb-info'; info.setAttribute('role', 'alert'); o.appendChild(info); }
+            if (info) {
+                info.innerHTML = '<i class="fa-solid fa-clock" aria-hidden="true"></i><span>Sudah 5 menit di luar layar order. Layar Tugas Berjalan dibuka lagi supaya pesanan tidak terlupa.</span>';
+                info.hidden = false; clearTimeout(info._t); info._t = setTimeout(function () { info.hidden = true; }, 6000);
+            }
+        }
+    }
+    window.tbKeBeranda = function () {
+        if (!orderJalan() || kecil()) return;
+        var nama = String(window.currentActiveCustomerName || '').trim().slice(0, 40);
+        $('tb-kartu-judul').textContent = nama ? 'Order ' + nama + ' masih berjalan' : 'Order masih berjalan';
+        S.sampai = Date.now() + BATAS;
+        try { if (typeof window.bbTab === 'function') window.bbTab('beranda'); else if (typeof window.switchPage === 'function') window.switchPage('home'); } catch (e) {}
+        ov().classList.add('tb-kecil');
+        document.body.classList.add('tb-mini');
+        $('tb-kartu').hidden = false;
+        if (S.jam) clearInterval(S.jam);
+        S.jam = setInterval(tik, 1000); tik();
+    };
+    window.tbKembaliKeOrder = function () { kembali(false); };
+    // tombol kembali HP: saat layar order disembunyikan -> buka lagi layar order
+    window.tbTutupSatu = function () { if (kecil() && orderJalan()) { kembali(false); return true; } return false; };
+    $('tb-kartu-kembali').addEventListener('click', function () { kembali(false); });
+    // selama order berjalan (layar disembunyikan): saklar ON/OFF, banner "ramai", dan Keluar akun ditahan
+    document.addEventListener('click', function (e) {
+        if (!document.body.classList.contains('tb-mini') || !e.target || !e.target.closest) return;
+        var t = e.target;
+        var saklar = t.id === 'onbid-toggle' || t.closest('#ramai-warning-banner') || (t.closest('label') && t.closest('label').querySelector('#onbid-toggle'));
+        var keluar = t.closest('[onclick*="handleLogout"]');
+        if (!saklar && !keluar) return;
+        e.preventDefault(); e.stopPropagation();
+        toast(saklar ? 'Selesaikan order dulu. Saklar ON/OFF dikunci selama order berjalan.' : 'Selesaikan order dulu sebelum keluar akun.');
+    }, true);
+    // layar order ditutup oleh aplikasi (order selesai, dibatalkan, ditarik) -> kartu ikut hilang
+    function pantau() {
+        var o = ov(); if (!o || typeof MutationObserver !== 'function') return;
+        new MutationObserver(function () { if (o.classList.contains('hidden') && (S.jam || document.body.classList.contains('tb-mini'))) bersihkan(); }).observe(o, { attributes: true, attributeFilter: ['class'] });
+    }
+    pantau();
+    window.addEventListener('resize', function () { if (kecil()) posisi(); });
+})();
+</script>
+<!-- (23 Des 2026) AKHIR KE BERANDA SAAT ORDER BERJALAN -->
+
 </body>
 </html>
