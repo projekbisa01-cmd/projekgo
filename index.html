@@ -34546,7 +34546,7 @@ window.PembuatQR = PembuatQR;
         var judul = { kurang: 'Kurang', sedang: 'Sedang', bagus: 'Bagus', pt: r.off <= 2 ? 'Bagus' : 'Tetap semangat', kosong: 'Belum ada data' }[r.kelas];
         var chip = r.kelas === 'kosong' ? '' : (r.pt ? 'OFF ' + r.off + ' hari' : angka(r.rata) + ' order/hari');
         var pesan = {
-            kurang: 'Order kamu minggu ini masih jauh dari kebutuhan rider full time.',
+            kurang: 'Minggu ini kehadiranmu di tim masih kurang. Yuk, kita perbaiki bersama minggu depan.',
             sedang: 'Kamu sudah rajin, tinggal sedikit lagi untuk membantu menjaga kestabilan tim.',
             bagus: 'Terima kasih, kamu sangat membantu tim minggu ini.',
             pt: r.off <= 2 ? 'Kamu masuk ' + r.masuk + ' hari minggu ini. Terima kasih sudah ikut membantu tim!' : 'Kamu masuk ' + r.masuk + ' hari minggu ini. Setiap order yang kamu ambil sangat berarti untuk tim.',
@@ -34590,7 +34590,8 @@ window.PembuatQR = PembuatQR;
                 + '<div class="rp-ed">Kalau harus OFF lebih awal, kabari admin dulu ya. Jangan OFF lalu hilang, karena admin dan tim sedang mengandalkan kamu.</div>' : '<p class="rp-ok">Tidak ada.</p>') + '</div>';
             var merah = semua.filter(function (x) { return x && x.kelas === 'kurang'; }).length;
             if (r.kelas === 'kurang' && merah >= 2) h += '<div class="rp-ed r">Rapor kamu merah ' + merah + ' dari 4 minggu terakhir. Kalau waktumu memang terbatas, kamu bisa pindah ke <b>rider part time</b>. Jam kerjanya lebih fleksibel dan kamu tetap bagian dari ProjekGo.</div><button type="button" class="rp-btn" data-rp="wa">Pindah ke rider part time</button>';
-            else if (r.kelas === 'kurang' || r.kelas === 'sedang') h += '<div class="rp-ed">ProjekGo bekerja sebagai tim. Saat jam ramai, tim butuh rider yang bisa diandalkan dan mau bekerja sama, supaya pelanggan tidak menunggu lama dan operasional tetap terjaga.</div>';
+            else if (r.kelas === 'kurang') h += '<div class="rp-ed r">Setiap rider yang ON adalah bagian penting dari pelayanan ProjekGo. Saat kamu hadir lebih rutin, antrean jadi lebih lancar, pelanggan tidak menunggu lama, dan beban teman satu tim jadi lebih ringan. Mulai minggu ini, coba tambah hari masuk dan tetap ON sampai jam kerjamu selesai. Kami siap membantu kalau ada kendala.</div>';
+            else if (r.kelas === 'sedang') h += '<div class="rp-ed">ProjekGo bekerja sebagai tim. Saat jam ramai, tim butuh rider yang bisa diandalkan dan mau bekerja sama, supaya pelanggan tidak menunggu lama dan operasional tetap terjaga.</div>';
             else h += '<div class="rp-ed g">Pertahankan ya. Rider seperti kamu yang membuat operasional ProjekGo tetap terjaga.</div>';
         } else if (r.pt) h += '<div class="rp-ed b">Semangat terus! Setiap order yang kamu ambil sangat berarti untuk tim dan pelanggan.</div>';
         box.innerHTML = h;
@@ -34730,6 +34731,49 @@ window.PembuatQR = PembuatQR;
 })();
 </script>
 <!-- (23 Des 2026) AKHIR KE BERANDA SAAT ORDER BERJALAN -->
+
+<!-- (25 Des 2026) KETERANGAN "SUDAH DIPESANKAN ADMIN" DI TUGAS BERJALAN
+     Admin menandai order (Input/Pending) -> data order berisi dipesankan: true -> kotak hijau di langkah 1.
+     Tidak ada bacaan/tulisan Firebase tambahan (ikut data order yang sudah dibaca). -->
+<style>
+    .dp-ket { margin: 10px 12px 0; display: flex; gap: 10px; align-items: flex-start; background: #ecfdf5; border: 1.5px solid #34d399; color: #064e3b; border-radius: 14px; padding: 10px 12px; }
+    .dp-ket[hidden] { display: none; }
+    .dp-ket > i { flex: none; width: 32px; height: 32px; border-radius: 10px; background: #059669; color: #fff; display: grid; place-items: center; font-size: 14px; }
+    .dp-ket b { display: block; font-size: 13.5px; font-weight: 800; margin-bottom: 1px; }
+    .dp-ket p { margin: 0; font-size: 12.5px; line-height: 1.45; }
+    body.dark-mode .dp-ket { background: #064e3b; border-color: #10b981; color: #d1fae5; }
+</style>
+<script>
+(function () {
+    function kotak() {
+        var k = document.getElementById('dp-ket'); if (k) return k;
+        var s1 = document.getElementById('step1'); if (!s1) return null;
+        k = document.createElement('div'); k.id = 'dp-ket'; k.className = 'dp-ket shrink-0'; k.hidden = true; k.setAttribute('role', 'note');
+        k.innerHTML = '<i class="fa-solid fa-check" aria-hidden="true"></i><div><b>Sudah dipesankan admin</b><p>Admin sudah memesankan pesanan ini, jadi cek kembali ketika pesanan sudah jadi, sudah sesuai atau belum.</p></div>';
+        s1.insertBefore(k, s1.firstChild);
+        return k;
+    }
+    function gambar(data) { var k = kotak(); if (k) k.hidden = !(data && data.dipesankan === true); }
+    window.dpKetGambar = gambar;
+    function bungkus(f) {
+        var w = function (data) { var h = f.apply(this, arguments); try { if (window.isFinishingOrder !== true) gambar(data); } catch (e) {} return h; };
+        for (var k in f) { try { w[k] = f[k]; } catch (e) {} }   // bawa tanda pembungkus lain (mis. _hemat)
+        w._dp = true; return w;
+    }
+    // bungkus setiap kali fungsi layar order dipasang/diganti (termasuk oleh pembungkus lain), supaya order yang
+    // dipulihkan saat aplikasi dibuka juga langsung menampilkan keterangan
+    try {
+        var kini = window.showActiveOrderOverlay;
+        if (typeof kini === 'function' && !kini._dp) kini = bungkus(kini);
+        Object.defineProperty(window, 'showActiveOrderOverlay', { configurable: true, enumerable: true,
+            get: function () { return kini; },
+            set: function (f) { kini = (typeof f === 'function' && !f._dp) ? bungkus(f) : f; } });
+    } catch (e) { console.warn('[Sudah dipesankan]', e && e.message); }
+    var hs = function () { var ov = document.getElementById('active-order-overlay'); if (ov && typeof MutationObserver === 'function') new MutationObserver(function () { if (ov.classList.contains('hidden')) { var k = document.getElementById('dp-ket'); if (k) k.hidden = true; } }).observe(ov, { attributes: true, attributeFilter: ['class'] }); };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', hs); else hs();
+})();
+</script>
+<!-- (25 Des 2026) AKHIR KETERANGAN SUDAH DIPESANKAN -->
 
 </body>
 </html>
