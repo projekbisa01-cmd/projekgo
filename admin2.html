@@ -28652,6 +28652,15 @@
                 return !!v;
             }
 
+            // (28 Des 2026) dipakai tab "Belum ada pemilik" (skrip terpisah): persetujuan owner, simpan batch, nama petugas
+            window.tfBantu = {
+                mintaOwner: (judul, info, isian, opsFn) => mintaOwner(judul, info, isian, opsFn),
+                NOW: B.NOW,
+                peran: () => S.role,
+                petugas: () => { const p = S.petugas.find(x => x.id === S.petugasId && x.aktif); return p ? String(p.nama) : ''; },
+                toast: (m, k) => toast(m, k)
+            };
+
             /* ---------- tanggal & petugas ---------- */
             function renderTop() {
                 const t = today(), bukan = S.tgl !== t;
@@ -39748,5 +39757,364 @@
             });
         })();
     </script>
+
+    <!-- (28 Des 2026) TRANSFER: TAB "BELUM ADA PEMILIK" (uang di rekening tanpa pemilik & transfer belum masuk)
+         Koleksi tingkat atas transfer_bank_cek (rules Tahap 9). Simpan: admin. Ubah / hapus / sudah ketemu: sandi owner.
+         Pengecekan otomatis: nominal sama di daftar transfer (transfer_tiket) tanggal yang sama -> badge "cek ulang".
+         Ada temuan -> banner di Beranda + pemberitahuan sekali. -->
+    <style>
+        #tf-sec-bpm .bc-seg{display:flex;background:#e6ecf4;border-radius:10px;padding:3px;margin-bottom:12px}
+        #tf-sec-bpm .bc-seg button{flex:1;border:0;background:none;border-radius:8px;padding:9px 4px;font-size:13px;color:var(--tf-mut);font-weight:600}
+        #tf-sec-bpm .bc-seg button.on{background:#fff;color:var(--tf-ink);font-weight:800;box-shadow:0 1px 2px #0002}
+        #tf-sec-bpm .bc-seg .tbadge{display:inline-block;min-width:18px;padding:0 5px;margin-left:4px;border-radius:99px;background:var(--tf-bad);color:#fff;font-size:11px;font-weight:700;line-height:18px}
+        #tf-sec-bpm .bc-seg button[data-bcj="belum"] .tbadge{background:var(--tf-warn)}
+        #tf-sec-bpm .bc-tot{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+        #tf-sec-bpm .bc-tot div{background:#fff;border:1px solid var(--tf-line);border-radius:12px;padding:10px}
+        #tf-sec-bpm .bc-tot b{display:block;font-size:18px}
+        #tf-sec-bpm .bc-tot span{font-size:12px;color:var(--tf-mut)}
+        #tf-sec-bpm .bc-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+        #tf-sec-bpm .bc-grid .full{grid-column:1/3}
+        #tf-sec-bpm .bc-hari{display:flex;justify-content:space-between;font-size:12px;font-weight:700;color:var(--tf-mut);margin:12px 2px 6px;text-transform:uppercase}
+        #tf-sec-bpm .bc-it{background:#fff;border:1px solid var(--tf-line);border-radius:10px;padding:10px;margin-bottom:8px}
+        #tf-sec-bpm .bc-it .t{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+        #tf-sec-bpm .bc-it .n{font-size:16px;font-weight:800}
+        #tf-sec-bpm .bc-it .s{font-size:12px;color:var(--tf-mut);overflow-wrap:anywhere}
+        #tf-sec-bpm .bc-bd{margin-top:7px;border-radius:8px;padding:7px 8px;font-size:12px}
+        #tf-sec-bpm .bc-bd.red{background:var(--tf-badbg);color:var(--tf-bad)}
+        #tf-sec-bpm .bc-bd.yel{background:var(--tf-warnbg);color:var(--tf-warn)}
+        #tf-sec-bpm .bc-bd.grn{background:var(--tf-okbg);color:var(--tf-ok)}
+        #tf-sec-bpm .bc-ac{display:flex;gap:6px;margin-top:8px}
+        #tf-sec-bpm .bc-ac button{flex:1;padding:7px 4px;font-size:12px}
+        #tf-sec-bpm .bc-sudah{font-size:12px;padding:7px 0;border-top:1px solid var(--tf-line);display:flex;justify-content:space-between;gap:8px;align-items:center}
+        #tf-sec-bpm .bc-sudah:first-child{border-top:0}
+        #tbc-bnr .ad-bpjs-ik{background:#c2410c}
+        #tbc-bnr .ad-bpjs-tx b,#tbc-bnr .ad-bpjs-cek{color:#c2410c}
+        #tbc-bnr{background:#fff3e8;border-color:#fdba74}
+    </style>
+    <script type="module">
+        import { getApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
+        import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+        import { getFirestore, collection, query, where, limit, onSnapshot, getDocs, addDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        (function tfBelumPemilik() {
+            let app; try { app = getApp(); } catch (e) { console.warn('[Belum ada pemilik] Firebase belum siap'); return; }
+            const auth = getAuth(app), db = getFirestore(app);
+            const KOL = 'transfer_bank_cek';
+            const LEWAT = ['QRIS 1', 'QRIS 2', 'QRIS 3', 'QRIS 4', 'QRIS 5'];
+            const BANK = ['BCA', 'BRI', 'BNI', 'Mandiri', 'BSI', 'DANA', 'OVO', 'GoPay', 'ShopeePay', 'SeaBank'];
+            const MAKS_NOM = 100000000, SELISIH_MNT = 10;
+            const pad = n => String(n).padStart(2, '0');
+            const wib = ms => new Date(ms + 7 * 36e5);
+            const kunciTgl = ms => { const d = wib(ms); return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()); };
+            const hariIni = () => kunciTgl(Date.now());
+            const geserTgl = (k, n) => { const p = k.split('-').map(Number); return kunciTgl(Date.UTC(p[0], p[1] - 1, p[2]) - 7 * 36e5 + n * 864e5 + 12 * 36e5); };
+            const BULAN = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+            const HARI = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+            const teksTgl = k => { const p = String(k || '').split('-').map(Number); return p.length === 3 ? p[2] + ' ' + BULAN[p[1] - 1] : '-'; };
+            const teksHari = k => { const p = String(k || '').split('-').map(Number); return p.length === 3 ? HARI[new Date(Date.UTC(p[0], p[1] - 1, p[2])).getUTCDay()] + ', ' + teksTgl(k) : '-'; };
+            const rp = n => 'Rp ' + Number(n || 0).toLocaleString('id-ID');
+            const jamS = m => (m == null || isNaN(m)) ? '' : pad(Math.floor(m / 60)) + ':' + pad(m % 60);
+            const keMs = v => typeof v === 'number' ? v : (v && typeof v.toMillis === 'function' ? v.toMillis() : 0);
+            const jamDari = v => { const ms = keMs(v); if (!ms) return ''; const d = wib(ms); return teksTgl(kunciTgl(ms)) + ' ' + pad(d.getUTCHours()) + '.' + pad(d.getUTCMinutes()); };
+            const esc = s => String(s == null ? '' : s).replace(/[&<>"'`]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;'}[c]));
+            const g = id => document.getElementById(id);
+            const bersih = (s, n) => String(s == null ? '' : s).replace(/[\u0000-\u001f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+            const keMenit = s => { const m = /^(\d{1,2})[:.]?(\d{2})$/.exec(String(s || '').trim()); if (!m) return null; const h = +m[1], mi = +m[2]; return (h <= 23 && mi <= 59) ? h * 60 + mi : null; };
+            const keNominal = s => { const v = String(s || '').replace(/[^\d]/g, ''); if (!v || v.length > 9) return 0; const n = parseInt(v, 10); return (n >= 1 && n <= MAKS_NOM) ? n : 0; };
+            const bantu = () => window.tfBantu || null;
+
+            let terbuka = [], semua30 = null, cocok = {}, jenis = 'tanpa', henti = null, siap = false;
+            const cacheTiket = {};   // 'tgl|nominal' -> {at, list}
+
+            /* ---------- pasang tab & bagian di halaman Transfer ---------- */
+            function pasangUi() {
+                const nav = g('tf-tabs'), main = document.querySelector('#page-transfer .tf-main');
+                if (!nav || !main || g('tf-sec-bpm')) return !!g('tf-sec-bpm');
+                const b = document.createElement('button');
+                b.type = 'button'; b.dataset.tftab = 'bpm';
+                b.innerHTML = 'Belum ada pemilik<span class="tbadge" id="tf-bpmBadge" hidden></span>';
+                const sesudah = nav.querySelector('button[data-tftab="modal"]');
+                if (sesudah && sesudah.nextSibling) nav.insertBefore(b, sesudah.nextSibling); else nav.appendChild(b);
+                const s = document.createElement('section');
+                s.className = 'tf-sec'; s.id = 'tf-sec-bpm'; s.hidden = true;
+                s.innerHTML =
+                    '<div class="bc-seg" role="tablist"><button type="button" data-bcj="tanpa" class="on">Uang masuk tanpa pemilik<span class="tbadge" id="bc-nTanpa" hidden></span></button>' +
+                    '<button type="button" data-bcj="belum">Transfer belum masuk<span class="tbadge" id="bc-nBelum" hidden></span></button></div>' +
+                    '<div class="bc-tot"><div><span id="bc-totJ">Total belum ada pemilik</span><b id="bc-tot">Rp 0</b><span id="bc-totN">0 data</span></div>' +
+                    '<div><span id="bc-hrJ">Hari ini</span><b id="bc-hr">Rp 0</b><span id="bc-hrN">0 data</span></div></div>' +
+                    '<div class="card"><h2 id="bc-fJudul">+ Catat uang di rekening tanpa pemilik</h2>' +
+                    '<p class="hint" id="bc-fInfo" style="margin:0 0 8px"></p>' +
+                    '<div class="bc-grid">' +
+                    '<label><span id="bc-lTgl">Tanggal masuk</span><input id="bc-fTgl" type="date"></label>' +
+                    '<label><span id="bc-lJam">Jam masuk (24 jam)</span><input id="bc-fJam" data-tfjam="1" maxlength="5" inputmode="numeric" placeholder="mis. 1942" autocomplete="off"></label>' +
+                    '<label>Nominal (Rp)<input id="bc-fNom" inputmode="numeric" maxlength="13" placeholder="0" autocomplete="off"></label>' +
+                    '<label><span id="bc-lLewat">Masuk lewat</span><select id="bc-fLewat"></select></label>' +
+                    '<label class="full" id="bc-fLainW" hidden>Tulis sendiri (masuk lewat)<input id="bc-fLain" maxlength="30" autocomplete="off" placeholder="mis. Transfer BCA langsung"></label>' +
+                    '<label class="full">Dari bank apa (pengirim)<input id="bc-fBank" list="bc-dlBank" maxlength="40" autocomplete="off" placeholder="mis. BRI, DANA (boleh kosong)"></label>' +
+                    '<label class="full">Keterangan (boleh kosong)<input id="bc-fKet" maxlength="120" autocomplete="off" placeholder="mis. nama pengirim di mutasi"></label>' +
+                    '</div><button type="button" class="big pri" id="bc-fBtn" style="width:100%;margin-top:10px">+ Simpan ke daftar</button>' +
+                    '<p class="hint" id="bc-fHint" style="margin:6px 0 0"></p></div>' +
+                    '<div id="bc-list"></div>' +
+                    '<div class="card" style="margin-top:12px"><h2>Sudah ketemu (30 hari terakhir) <small id="bc-sudahN"></small></h2><div id="bc-sudah"><p class="hint">Memuat...</p></div></div>' +
+                    '<datalist id="bc-dlBank">' + BANK.map(x => '<option value="' + esc(x) + '"></option>').join('') + '</datalist>' +
+                    '<datalist id="bc-dlLewat">' + LEWAT.map(x => '<option value="' + esc(x) + '"></option>').join('') + '</datalist>';
+                main.appendChild(s);
+                const sel = g('bc-fLewat');
+                LEWAT.concat(['__lain']).forEach(v => { const o = document.createElement('option'); o.value = v; o.textContent = v === '__lain' ? 'Lainnya (tulis sendiri)' : v; sel.appendChild(o); });
+                sel.addEventListener('change', () => { g('bc-fLainW').hidden = sel.value !== '__lain'; if (sel.value === '__lain') g('bc-fLain').focus(); });
+                g('bc-fNom').addEventListener('input', e => { const n = String(e.target.value).replace(/[^\d]/g, '').slice(0, 9); e.target.value = n ? Number(n).toLocaleString('id-ID') : ''; });
+                b.addEventListener('click', () => { setTimeout(bukaTab, 0); });
+                s.querySelector('.bc-seg').addEventListener('click', e => { const x = e.target.closest('button[data-bcj]'); if (x) { jenis = x.dataset.bcj; gambar(); } });
+                g('bc-fBtn').addEventListener('click', simpan);
+                g('bc-list').addEventListener('click', aksi);
+                g('bc-sudah').addEventListener('click', aksi);
+                return true;
+            }
+            function bukaTab() {
+                const t = g('bc-fTgl'); if (t) { t.max = hariIni(); if (!t.value) t.value = hariIni(); }
+                gambar(); muatSudah();
+            }
+
+            /* ---------- data: daftar yang belum selesai (dipantau) ---------- */
+            function mulai() {
+                if (henti) return;
+                henti = onSnapshot(query(collection(db, KOL), where('status', '==', 'terbuka'), limit(300)), s => {
+                    terbuka = s.docs.map(d => Object.assign({ id: d.id }, d.data()));
+                    siap = true; periksa();
+                }, e => { console.warn('[Belum ada pemilik] baca', e && e.code); });
+            }
+            function berhenti() { if (henti) { henti(); henti = null; } terbuka = []; cocok = {}; siap = false; semua30 = null; gambarBanner(); }
+
+            /* ---------- pengecekan otomatis ---------- */
+            async function tiketSama(tgl, nominal) {
+                const k = tgl + '|' + nominal, c = cacheTiket[k];
+                if (c && Date.now() - c.at < 3 * 60000) return c.list;
+                const s = await getDocs(query(collection(db, 'transfer_tiket'), where('tanggal', '==', tgl), where('nominal', '==', nominal), limit(20)));
+                const list = s.docs.map(d => d.data()).filter(t => t.status !== 'batal').map(t => {
+                    const ms = keMs(t.waktuTransfer), d = ms ? wib(ms) : null;
+                    return { no: t.no, kode: t.kodeRider || '-', pel: t.pelanggan || '-', menit: d ? d.getUTCHours() * 60 + d.getUTCMinutes() : null, jamTeks: t.jamTeks || '' };
+                });
+                cacheTiket[k] = { at: Date.now(), list: list };
+                return list;
+            }
+            let jalanPeriksa = 0;
+            async function periksa() {
+                const giliran = ++jalanPeriksa, hasil = {};
+                const tanpa = terbuka.filter(x => x.jenis === 'tanpa'), belum = terbuka.filter(x => x.jenis === 'belum');
+                for (const x of tanpa) {
+                    const r = { merah: [], kuning: [], hijau: [] };
+                    try {
+                        (await tiketSama(x.tanggal, x.nominal)).forEach(t => {
+                            if (t.menit != null && Math.abs(t.menit - x.menit) <= SELISIH_MNT) r.merah.push(t); else r.kuning.push(t);
+                        });
+                    } catch (e) { console.warn('[Belum ada pemilik] cek tiket', e && e.code); }
+                    belum.forEach(y => { if (y.nominal === x.nominal && y.tanggal <= x.tanggal && y.tanggal >= geserTgl(x.tanggal, -3)) r.hijau.push(y); });
+                    hasil[x.id] = r;
+                    if (giliran !== jalanPeriksa) return;
+                }
+                belum.forEach(y => {
+                    const r = { merah: [], kuning: [], hijau: [] };
+                    tanpa.forEach(x => { if (x.nominal === y.nominal && x.tanggal >= y.tanggal && x.tanggal <= geserTgl(y.tanggal, 3)) r.hijau.push(x); });
+                    hasil[y.id] = r;
+                });
+                if (giliran !== jalanPeriksa) return;
+                cocok = hasil; gambar(); gambarBanner(); beriTahu();
+            }
+            setInterval(() => { if (siap && !document.hidden) periksa(); }, 5 * 60000);
+            const perluCek = x => { const r = cocok[x.id]; return !!(r && (r.merah.length || r.hijau.length)); };
+
+            /* ---------- banner Beranda + pemberitahuan sekali ---------- */
+            function gambarBanner() {
+                let b = g('tbc-bnr');
+                const n = terbuka.filter(perluCek).length;
+                if (!b) {
+                    const acuan = g('ad-bpjs-bnr'); if (!acuan || !acuan.parentNode) return;
+                    b = document.createElement('button'); b.type = 'button'; b.id = 'tbc-bnr'; b.className = 'ad-bpjs'; b.hidden = true;
+                    b.innerHTML = '<span class="ad-bpjs-ik" aria-hidden="true"><i class="fa-solid fa-magnifying-glass-dollar"></i></span>' +
+                        '<span class="ad-bpjs-tx"><b id="tbc-bnrN"></b><small>Uang belum ada pemilik cocok dengan data lain. Silakan dicek.</small></span>' +
+                        '<span class="ad-bpjs-cek">Cek <i class="fa-solid fa-chevron-right" aria-hidden="true"></i></span>';
+                    b.addEventListener('click', bukaDariLuar);
+                    acuan.parentNode.insertBefore(b, acuan.nextSibling);
+                }
+                b.hidden = !n;
+                g('tbc-bnrN').textContent = n + ' data perlu dicek (belum ada pemilik)';
+            }
+            function bukaDariLuar() {
+                const satu = terbuka.find(perluCek); if (satu) jenis = satu.jenis;
+                if (typeof window.switchPage === 'function') window.switchPage('transfer');
+                setTimeout(() => { const t = document.querySelector('#tf-tabs button[data-tftab="bpm"]'); if (t) t.click(); }, 350);
+            }
+            function beriTahu() {
+                let lama = {}; try { lama = JSON.parse(localStorage.getItem('tbc_diberitahu') || '{}') || {}; } catch (e) {}
+                const baru = [], simpanKe = {};
+                terbuka.forEach(x => {
+                    const r = cocok[x.id]; if (!r) return;
+                    const kunci = x.id + ':' + r.merah.map(t => t.no).join(',') + ':' + r.hijau.map(y => y.id).join(',');
+                    if (perluCek(x)) { simpanKe[kunci] = 1; if (!lama[kunci]) baru.push(x); }
+                });
+                try { localStorage.setItem('tbc_diberitahu', JSON.stringify(simpanKe)); } catch (e) {}
+                if (!baru.length) return;
+                const merah = baru.some(x => cocok[x.id].merah.length);
+                const judul = merah ? 'Uang tanpa pemilik: ada di daftar transfer' : 'Uang tanpa pemilik: mungkin sudah ketemu';
+                const sub = baru.length + ' data perlu dicek di Transfer > Belum ada pemilik.';
+                try { if (typeof window.abToast === 'function') window.abToast(judul, sub, null, false); } catch (e) {}
+                bunyi();
+            }
+            function bunyi() {
+                try {
+                    const C = window.AudioContext || window.webkitAudioContext; if (!C) return;
+                    const ac = new C(), t = ac.currentTime;
+                    [0, 0.3].forEach(d => {
+                        const o = ac.createOscillator(), gn = ac.createGain();
+                        o.type = 'sine'; o.frequency.value = 740; o.connect(gn); gn.connect(ac.destination);
+                        gn.gain.setValueAtTime(0.0001, t + d); gn.gain.exponentialRampToValueAtTime(0.35, t + d + 0.02);
+                        gn.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.22); o.start(t + d); o.stop(t + d + 0.24);
+                    });
+                    setTimeout(() => { try { ac.close(); } catch (e) {} }, 1200);
+                } catch (e) {}
+            }
+
+            /* ---------- gambar tab ---------- */
+            function teksBadge(x) {
+                const r = cocok[x.id]; if (!r) return '';
+                let h = '';
+                if (r.merah.length) h += '<div class="bc-bd red">&#9888; <b>Cek ulang:</b> di daftar transfer ' + esc(teksTgl(x.tanggal)) + ' ada ' + r.merah.map(t => '<b>No ' + esc(t.no) + ' &middot; ' + esc(t.kode) + ' &middot; ' + esc(rp(x.nominal)) + ' &middot; ' + esc(jamS(t.menit)) + '</b> (pelanggan ' + esc(t.pel) + ')').join(', ') + '. Mungkin terbaca 2 kali saat pengecekan.</div>';
+                if (r.kuning.length) h += '<div class="bc-bd yel">Nominal sama di daftar transfer ' + esc(teksTgl(x.tanggal)) + ': ' + r.kuning.map(t => 'No ' + esc(t.no) + ' &middot; ' + esc(t.kode) + ' &middot; ' + (t.menit != null ? esc(jamS(t.menit)) + ' (jam beda ' + Math.abs(t.menit - x.menit) + ' menit)' : 'jam belum ada')).join(', ') + '. Cek kalau perlu.</div>';
+                if (r.hijau.length) {
+                    const label = x.jenis === 'tanpa' ? 'Mungkin cocok</b> dengan "Transfer belum masuk"' : 'Mungkin sudah masuk:</b> uang tanpa pemilik';
+                    h += '<div class="bc-bd grn">&#128270; <b>' + label + ' ' + r.hijau.map(y => esc(teksTgl(y.tanggal)) + ' &middot; ' + esc(rp(y.nominal)) + ' &middot; ' + esc(jamS(y.menit)) + ' ' + esc(y.lewat || '') + (y.ket ? ' (' + esc(y.ket) + ')' : '')).join('; ') + '.</div>';
+                }
+                return h;
+            }
+            function gambar() {
+                const nT = terbuka.filter(x => x.jenis === 'tanpa'), nB = terbuka.filter(x => x.jenis === 'belum');
+                const bd = g('tf-bpmBadge');
+                if (bd) { const n = terbuka.filter(perluCek).length || nT.length; bd.hidden = !n; bd.textContent = n > 99 ? '99+' : String(n); }
+                if (!g('tf-sec-bpm')) return;
+                const set = (id, n) => { const e = g(id); if (e) { e.hidden = !n; e.textContent = String(n); } };
+                set('bc-nTanpa', nT.length); set('bc-nBelum', nB.length);
+                document.querySelectorAll('#tf-sec-bpm .bc-seg button').forEach(b => b.classList.toggle('on', b.dataset.bcj === jenis));
+                const tanpa = jenis === 'tanpa', daftar = (tanpa ? nT : nB).slice().sort((a, b) => a.tanggal < b.tanggal ? -1 : a.tanggal > b.tanggal ? 1 : a.menit - b.menit);
+                const jml = l => l.reduce((s, x) => s + (Number(x.nominal) || 0), 0), hi = hariIni(), hr = daftar.filter(x => x.tanggal === hi);
+                g('bc-totJ').textContent = tanpa ? 'Total belum ada pemilik' : 'Total transfer belum masuk';
+                g('bc-tot').textContent = rp(jml(daftar)); g('bc-totN').textContent = daftar.length + ' data';
+                g('bc-hrJ').textContent = 'Hari ini (' + teksTgl(hi) + ')';
+                g('bc-hr').textContent = rp(jml(hr)); g('bc-hrN').textContent = hr.length + ' data';
+                g('bc-fJudul').textContent = tanpa ? '+ Catat uang di rekening tanpa pemilik' : '+ Catat transfer yang belum masuk ke rekening';
+                g('bc-fInfo').textContent = tanpa ? 'Ada di riwayat bank, tapi tidak ada di cetakan transfer.' : 'Ada di cetakan / bukti pelanggan, tapi belum ada di riwayat bank. Nanti dicocokkan otomatis kalau ada uang masuk yang sama.';
+                g('bc-lTgl').textContent = tanpa ? 'Tanggal masuk' : 'Tanggal transfer';
+                g('bc-lJam').textContent = tanpa ? 'Jam masuk (24 jam)' : 'Jam transfer (24 jam)';
+                g('bc-lLewat').textContent = tanpa ? 'Masuk lewat' : 'Lewat';
+                const w = g('bc-list'); w.textContent = '';
+                if (!siap) { w.innerHTML = '<p class="hint">Memuat...</p>'; return; }
+                if (!daftar.length) { w.innerHTML = '<p class="hint">' + (tanpa ? 'Tidak ada uang tanpa pemilik.' : 'Tidak ada transfer yang belum masuk.') + '</p>'; return; }
+                let h = '', tglNow = '';
+                daftar.forEach(x => {
+                    if (x.tanggal !== tglNow) {
+                        tglNow = x.tanggal; const l = daftar.filter(y => y.tanggal === tglNow);
+                        h += '<div class="bc-hari"><span>' + esc(teksHari(tglNow)) + '</span><span>' + esc(rp(jml(l))) + ' &middot; ' + l.length + ' data</span></div>';
+                    }
+                    h += '<div class="bc-it"><div class="t"><span class="n">' + esc(rp(x.nominal)) + '</span><span class="s">' + esc(jamS(x.menit)) + ' &middot; ' + esc(x.lewat || '-') + (x.dariBank ? ' &middot; dari ' + esc(x.dariBank) : '') + '</span></div>' +
+                        '<div class="s">dicatat ' + esc(x.dibuatPetugas || x.dibuatOleh || '-') + ' &middot; ' + esc(jamDari(x.dibuatAt)) + (x.ket ? ' &middot; ket: "' + esc(x.ket) + '"' : '') + (x.diubahOleh ? ' &middot; diubah ' + esc(jamDari(x.diubahAt)) : '') + '</div>' +
+                        teksBadge(x) +
+                        '<div class="bc-ac"><button type="button" class="ok" data-bca="ketemu" data-id="' + esc(x.id) + '">&#10003; ' + (tanpa ? 'Sudah ketemu' : 'Sudah masuk') + '</button>' +
+                        '<button type="button" data-bca="ubah" data-id="' + esc(x.id) + '">Edit</button>' +
+                        '<button type="button" class="bad" data-bca="hapus" data-id="' + esc(x.id) + '">Hapus</button></div></div>';
+                });
+                w.innerHTML = h;
+            }
+            async function muatSudah() {
+                const w = g('bc-sudah'); if (!w) return;
+                try {
+                    const s = await getDocs(query(collection(db, KOL), where('tanggal', '>=', geserTgl(hariIni(), -30)), limit(500)));
+                    semua30 = s.docs.map(d => Object.assign({ id: d.id }, d.data())).filter(x => x.status === 'ketemu').sort((a, b) => keMs(b.ketemuAt) - keMs(a.ketemuAt));
+                } catch (e) { w.innerHTML = '<p class="hint">Gagal memuat (' + esc(e && e.code || 'koneksi') + ').</p>'; return; }
+                g('bc-sudahN').textContent = semua30.length ? semua30.length + ' data' : '';
+                if (!semua30.length) { w.innerHTML = '<p class="hint">Belum ada.</p>'; return; }
+                w.innerHTML = semua30.map(x => '<div class="bc-sudah"><span>' + esc(teksTgl(x.tanggal)) + ' &middot; <b>' + esc(rp(x.nominal)) + '</b> &middot; ' + esc(x.lewat || '') + ' (' + (x.jenis === 'tanpa' ? 'tanpa pemilik' : 'belum masuk') + ') &rarr; <b>ketemu:</b> ' + esc(x.ketemuKet || '-') + ' &middot; ' + esc(jamDari(x.ketemuAt)) + '</span>' +
+                    '<button type="button" class="sm" data-bca="buka" data-id="' + esc(x.id) + '">Buka lagi</button></div>').join('');
+            }
+
+            /* ---------- simpan (admin) ---------- */
+            async function simpan() {
+                const B = bantu(), hint = g('bc-fHint'), btn = g('bc-fBtn');
+                hint.style.color = 'var(--tf-bad)';
+                const u = auth.currentUser; if (!u || !u.email) { hint.textContent = 'Belum masuk akun admin.'; return; }
+                const tgl = g('bc-fTgl').value, menit = keMenit(g('bc-fJam').value), nominal = keNominal(g('bc-fNom').value);
+                const sel = g('bc-fLewat').value, lewat = sel === '__lain' ? bersih(g('bc-fLain').value, 30) : sel;
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(tgl) || tgl > hariIni()) { hint.textContent = 'Tanggal belum benar (tidak boleh lewat hari ini).'; return; }
+                if (menit == null) { hint.textContent = 'Isi jam dengan angka 24 jam, mis. 1942.'; g('bc-fJam').focus(); return; }
+                if (!nominal) { hint.textContent = 'Isi nominal.'; g('bc-fNom').focus(); return; }
+                if (!lewat) { hint.textContent = 'Tulis masuk lewat apa.'; g('bc-fLain').focus(); return; }
+                const sama = terbuka.find(x => x.jenis === jenis && x.tanggal === tgl && x.nominal === nominal && Math.abs(x.menit - menit) <= 2);
+                if (sama && !confirm('Data serupa sudah ada (' + teksTgl(tgl) + ' ' + jamS(sama.menit) + ' ' + rp(nominal) + '). Tetap simpan?')) return;
+                const data = { jenis: jenis, tanggal: tgl, menit: menit, nominal: nominal, lewat: lewat, dariBank: bersih(g('bc-fBank').value, 40), ket: bersih(g('bc-fKet').value, 120),
+                    status: 'terbuka', dibuatOleh: String(u.email).toLowerCase(), dibuatPetugas: bersih(B && B.petugas ? B.petugas() : '', 40), dibuatAt: serverTimestamp() };
+                btn.disabled = true; hint.style.color = ''; hint.textContent = 'Menyimpan...';
+                try {
+                    await addDoc(collection(db, KOL), data);
+                    ['bc-fJam', 'bc-fNom', 'bc-fBank', 'bc-fKet', 'bc-fLain'].forEach(id => { g(id).value = ''; });
+                    hint.style.color = 'var(--tf-ok)'; hint.textContent = 'Tersimpan: ' + teksTgl(tgl) + ' ' + jamS(menit) + ' ' + rp(nominal) + '.';
+                    g('bc-fJam').focus();
+                } catch (e) { hint.style.color = 'var(--tf-bad)'; hint.textContent = e && e.code === 'permission-denied' ? 'Ditolak database. Pastikan rules Tahap 9 sudah di-publish.' : 'Gagal menyimpan, coba lagi.'; }
+                btn.disabled = false;
+            }
+
+            /* ---------- ubah / hapus / ketemu / buka lagi: sandi owner ---------- */
+            const ringkas = x => teksTgl(x.tanggal) + ' ' + jamS(x.menit) + ' ' + rp(x.nominal) + ' ' + (x.lewat || '') + (x.dariBank ? ' dari ' + x.dariBank : '') + (x.ket ? ' (' + x.ket + ')' : '');
+            const LABEL_J = x => x.jenis === 'tanpa' ? 'tanpa pemilik' : 'belum masuk';
+            const logOp = (B, em, aksi, x, sebelum, sesudah, alasan) => ({ op: 'set', col: 'transfer_log', data: { aksi: aksi.slice(0, 30), tiketId: 'bank_cek/' + x.id, oleh: em, waktu: B.NOW, alasan: String(alasan || '').slice(0, 300), sebelum: String(sebelum || '').slice(0, 400), sesudah: String(sesudah || '').slice(0, 400) } });
+            const gagal = m => { const e = new Error(m); e.code = 'isian'; return e; };
+            async function aksi(ev) {
+                const b = ev.target.closest('button[data-bca]'); if (!b) return;
+                const B = bantu(); if (!B || typeof B.mintaOwner !== 'function') { alert('Halaman Transfer belum siap. Buka ulang halaman Transfer.'); return; }
+                const id = b.dataset.id, a = b.dataset.bca;
+                const x = terbuka.find(y => y.id === id) || (semua30 || []).find(y => y.id === id); if (!x) return;
+                const info = '<p><b>' + esc(ringkas(x)) + '</b> &middot; ' + esc(LABEL_J(x)) + '</p>';
+                let ok = false;
+                try {
+                    if (a === 'ketemu') {
+                        ok = await B.mintaOwner(x.jenis === 'tanpa' ? 'Sudah ketemu pemiliknya?' : 'Transfer sudah masuk?', info,
+                            [{ name: 'ket', label: x.jenis === 'tanpa' ? 'Pemiliknya siapa / ketemu di mana' : 'Masuk tanggal / keterangan', req: 1, min: 2, max: 200 }],
+                            (em, v) => { const k = bersih(v.ket, 200); if (k.length < 2) throw gagal('Isi keterangan.');
+                                return [{ op: 'update', col: KOL, id: x.id, data: { status: 'ketemu', ketemuKet: k, ketemuOleh: em, ketemuAt: B.NOW, diubahOleh: em, diubahAt: B.NOW } },
+                                    logOp(B, em, 'bank cek: ketemu', x, ringkas(x), k, '')]; });
+                    } else if (a === 'buka') {
+                        ok = await B.mintaOwner('Buka lagi data ini?', info + '<p class="hint">Data kembali ke daftar belum ada pemilik.</p>', [],
+                            em => [{ op: 'update', col: KOL, id: x.id, data: { status: 'terbuka', diubahOleh: em, diubahAt: B.NOW } }, logOp(B, em, 'bank cek: buka lagi', x, x.ketemuKet || '', ringkas(x), '')]);
+                    } else if (a === 'hapus') {
+                        ok = await B.mintaOwner('Hapus data ini?', info + '<p class="hint">Data dihapus permanen. Catatannya tetap ada di Log perubahan.</p>', [{ name: 'alasan', label: 'Alasan hapus', req: 1, min: 2, max: 200 }],
+                            (em, v) => [{ op: 'delete', col: KOL, id: x.id }, logOp(B, em, 'bank cek: hapus', x, ringkas(x), '', bersih(v.alasan, 200))]);
+                    } else if (a === 'ubah') {
+                        ok = await B.mintaOwner('Edit data ' + LABEL_J(x), info, [
+                            { name: 'tgl', label: 'Tanggal (tahun-bulan-tanggal)', type: 'date', value: x.tanggal, req: 1 },
+                            { name: 'jam', label: 'Jam (24 jam, mis. 1942)', value: jamS(x.menit), req: 1, max: 5 },
+                            { name: 'nom', label: 'Nominal (Rp)', value: String(x.nominal), req: 1, max: 13 },
+                            { name: 'lewat', label: 'Masuk lewat (QRIS 1-5 atau tulis sendiri)', value: x.lewat, req: 1, max: 30, list: 'bc-dlLewat' },
+                            { name: 'bank', label: 'Dari bank apa', value: x.dariBank || '', max: 40, list: 'bc-dlBank' },
+                            { name: 'ket', label: 'Keterangan', value: x.ket || '', max: 120 }],
+                            (em, v) => {
+                                const tgl = String(v.tgl || ''), menit = keMenit(v.jam), nominal = keNominal(v.nom), lewat = bersih(v.lewat, 30);
+                                if (!/^\d{4}-\d{2}-\d{2}$/.test(tgl) || tgl > hariIni()) throw gagal('Tanggal belum benar.');
+                                if (menit == null) throw gagal('Jam belum benar (mis. 1942).');
+                                if (!nominal) throw gagal('Nominal belum benar.');
+                                if (!lewat) throw gagal('Isi masuk lewat.');
+                                const baru = { tanggal: tgl, menit: menit, nominal: nominal, lewat: lewat, dariBank: bersih(v.bank, 40), ket: bersih(v.ket, 120) };
+                                return [{ op: 'update', col: KOL, id: x.id, data: Object.assign({}, baru, { diubahOleh: em, diubahAt: B.NOW }) },
+                                    logOp(B, em, 'bank cek: ubah', x, ringkas(x), ringkas(Object.assign({}, x, baru)), '')];
+                            });
+                    }
+                } catch (e) { alert('Gagal: ' + (e && e.message ? e.message : e)); }
+                if (ok) { try { B.toast && B.toast('Tersimpan'); } catch (e) {} Object.keys(cacheTiket).forEach(k => delete cacheTiket[k]); muatSudah(); }
+            }
+
+            /* ---------- mulai ---------- */
+            let tunggu = setInterval(() => { if (pasangUi()) { clearInterval(tunggu); gambar(); } }, 500);
+            onAuthStateChanged(auth, u => {
+                const r = u && typeof window.roleFromEmail === 'function' ? window.roleFromEmail(u.email) : null;
+                if (r === 'owner' || r === 'admin') mulai(); else berhenti();
+            });
+        })();
+    </script>
+    <!-- (28 Des 2026) AKHIR TAB "BELUM ADA PEMILIK" -->
 </body>
 </html>
