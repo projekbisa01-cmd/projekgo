@@ -19208,9 +19208,11 @@
                   
                   const petaPengingat = {};
                   const dailySelesaiBaru = new Set();
+                  const hbOrderKu = [];   // (29 Des 2026) order sendiri yang sedang diantar (untuk kartu "Sedang berjalan")
                   snapshot.forEach((docSnap) => {
                       const data = docSnap.data();
                       const status = String(data.status || '').trim().toLowerCase();
+                      if (status === 'processing') hbOrderKu.push(data);
                       if (status === 'assigned' || status === 'processing') {
                           hasValidActiveOrder = true;
                       }
@@ -19230,6 +19232,8 @@
                       handleOrderData(data, docSnap.id);
                   });
                   window._pengingatOrder = petaPengingat;
+                  window.hbOrderKu = hbOrderKu;
+                  if (window.hbBerjalanTerakhir) { window.hbIsiBerjalan(window.hbBerjalanTerakhir); if (typeof window.processAndRenderQueue === 'function') window.processAndRenderQueue(); }
                   if (typeof window.cekPengingatSelesai === 'function') window.cekPengingatSelesai();
 
                   // Ada order yang baru tercatat selesai -> olah ulang Riwayat Harian (0 read)
@@ -20991,6 +20995,11 @@
               const activeOrdersRef = collection(db, 'artifacts', targetProjectId, 'public', 'data', 'active_orders');
               const activeOrdersProcessingQuery = query(activeOrdersRef, where('status', '==', 'processing'));
               
+              // (29 Des 2026) HEMAT BACA: pantauan semua order "processing" sekarang hanya CADANGAN.
+              // Kalau papan antrean ditulis server (ada daftar "berjalan"), HP rider cukup membaca papan.
+              // Kalau papan ditulis aplikasi admin (saklar server mati), pantauan lama ini dinyalakan lagi.
+              const pakaiPantauOrderLama = () => {
+              if (globalActiveOrdersUnsubscribe) return;
               globalActiveOrdersUnsubscribe = onSnapshot(activeOrdersProcessingQuery, (snapshot) => {
                   window.globalActiveOrdersMap = {};
                   window.globalActiveOrdersList = [];
@@ -21008,6 +21017,7 @@
               }, (error) => {
                   console.error("Error fetching active orders globally:", error);
               });
+              };
 
               // === MEMBACA PAPAN ANTREAN TUNGGAL ===
               // Dulu: memantau seluruh koleksi status_rider_aktif (40 dokumen per rider).
@@ -21025,6 +21035,13 @@
 
               queueUnsubscribe = onSnapshot(papanRef, (docSnap) => {
                   const isi = docSnap.exists() ? (docSnap.data().riders || []) : [];
+                  const hbBerjalan = docSnap.exists() ? docSnap.data().berjalan : null;
+                  if (Array.isArray(hbBerjalan)) {
+                      if (globalActiveOrdersUnsubscribe) { globalActiveOrdersUnsubscribe(); globalActiveOrdersUnsubscribe = null; }
+                      window.hbIsiBerjalan(hbBerjalan);
+                  } else {
+                      pakaiPantauOrderLama();
+                  }
                   const snapshot = bungkusJadiSnapshot(isi);
                   latestStatusSnapshot = snapshot;
                   if (typeof window.processAndRenderQueue === 'function') window.processAndRenderQueue(); 
@@ -21090,13 +21107,40 @@
               }
           }
 
+          // (29 Des 2026) HEMAT BACA: isi daftar rider yang sedang jalan dari papan antrean (ditulis server).
+          // Bentuknya disamakan dengan data order lama supaya tampilan antrean tidak berubah.
+          // Ongkir & detail hanya untuk order sendiri (diambil dari order milik rider ini, tanpa baca tambahan).
+          window.hbIsiBerjalan = (daftar) => {
+              window.hbBerjalanTerakhir = daftar;
+              const saya = String(typeof currentUserUID !== 'undefined' && currentUserUID ? currentUserUID : '').trim().toUpperCase();
+              const milikKu = Array.isArray(window.hbOrderKu) ? window.hbOrderKu : [];
+              const peta = {}, list = [];
+              (daftar || []).forEach((x) => {
+                  const uid = String(x && x.rider_uid || '').trim().toUpperCase();
+                  if (!uid) return;
+                  const mulai = x.mulai && typeof x.mulai.seconds === 'number' ? { seconds: x.mulai.seconds } : (x.mulai && typeof x.mulai.toMillis === 'function' ? { seconds: Math.floor(x.mulai.toMillis() / 1000) } : null);
+                  let data = { rider_uid: uid, rider_name: String(x.rider_name || uid), accepted_at: mulai, status: 'processing' };
+                  if (uid === saya) {
+                      const punyaKu = milikKu.find(o => String(o.rider_uid || '').trim().toUpperCase() === uid);
+                      if (punyaKu) data = Object.assign({}, punyaKu, { rider_uid: uid, accepted_at: punyaKu.accepted_at || mulai });
+                  }
+                  peta[uid] = { fee: data.fee || data.Fee || data.nominal_kotor || data.Nominal_Kotor || 0, extra: data.extra || data.Extra || data.tambahan || data.Tambahan || 0 };
+                  list.push(data);
+              });
+              window.globalActiveOrdersMap = peta;
+              window.globalActiveOrdersList = list;
+          };
+
           async function runQueueSnapshotOnce() {
               const myGeneration = queueDataGeneration; // tandai "ronde" fetch ini
               try {
                   const targetProjectId = typeof firebaseConfig !== 'undefined' ? firebaseConfig.projectId : "onbid-2f87a";
                   const activeOrdersRef = collection(db, 'artifacts', targetProjectId, 'public', 'data', 'active_orders');
                   const activeOrdersProcessingQuery = query(activeOrdersRef, where('status', '==', 'processing'));
-                  const activeOrdersSnap = await getDocs(activeOrdersProcessingQuery);
+                  // (29 Des 2026) HEMAT BACA: baca papan dulu; kalau ada daftar "berjalan" dari server, order tidak perlu dibaca.
+                  const hbPapanPoll = await getDoc(doc(db, 'artifacts', targetProjectId, 'public', 'data', 'papan_antrean', 'current'));
+                  const hbBerjalanPoll = hbPapanPoll.exists() && Array.isArray(hbPapanPoll.data().berjalan) ? hbPapanPoll.data().berjalan : null;
+                  const activeOrdersSnap = hbBerjalanPoll ? { forEach: () => {} } : await getDocs(activeOrdersProcessingQuery);
                   // Kalau polling sudah dihentikan/diganti mode SELAMA fetch di atas berjalan
                   // (misal: force-kill / ganti ke ON-BID), buang hasilnya — jangan timpa UI yang sudah dihentikan.
                   if (myGeneration !== queueDataGeneration) return;
@@ -21114,10 +21158,10 @@
                       }
                   });
 
+                  if (hbBerjalanPoll) window.hbIsiBerjalan(hbBerjalanPoll);
                   // Mode cadangan (OFF-BID) kini juga membaca PAPAN ANTREAN:
-                  // satu dokumen, bukan 40 dokumen status setiap 90 detik.
-                  const papanRefPoll = doc(db, 'artifacts', targetProjectId, 'public', 'data', 'papan_antrean', 'current');
-                  const papanSnap = await getDoc(papanRefPoll);
+                  // satu dokumen, bukan 40 dokumen status setiap 90 detik. (29 Des 2026: dipakai ulang dari bacaan di atas)
+                  const papanSnap = hbPapanPoll;
                   if (myGeneration !== queueDataGeneration) return; // sama, cek ulang setelah await kedua
 
                   const isiPoll = papanSnap.exists() ? (papanSnap.data().riders || []) : [];
@@ -35038,13 +35082,30 @@ window.PembuatQR = PembuatQR;
     // (28 Des 2026) bunyi pop up pengingat: pakai notifikasi berbunyi dari APK (sama seperti notifikasi order),
     // getar dari APK, dan bunyi "beep" cadangan kalau dibuka di browser biasa.
     function bunyiIngat(judul, isi) {
-        var a = window.AndroidInterface, ok = false;
-        try { if (a && typeof a.triggerOrderNotification === 'function') { a.triggerOrderNotification('\uD83D\uDCCD ' + judul, isi); ok = true; } } catch (e) {}
+        // (29 Des 2026) diperbaiki: saat aplikasi TAMPIL, notifikasi HP tidak berbunyi (Android membisukan notifikasi
+        // aplikasi yang sedang dibuka). Jadi saat tampil dipakai suara order ProjekGo dari APK (mulaiDeringOrder)
+        // selama 3 detik lalu dihentikan; saat aplikasi di belakang dipakai notifikasi HP seperti biasa.
+        var a = window.AndroidInterface;
         try { if (a && typeof a.getarHalus === 'function') a.getarHalus(600); else if (navigator.vibrate) navigator.vibrate([300, 150, 300]); } catch (e) {}
-        if (ok) return;
+        var tampil = !document.hidden && window.__appDepan !== false;
+        var adaOrderMasuk = function () { return !!window.currentIncomingOrderId; };
+        if (tampil && a && typeof a.mulaiDeringOrder === 'function' && !adaOrderMasuk()) {
+            try {
+                a.mulaiDeringOrder();
+                setTimeout(function () {
+                    // jangan memotong dering order baru yang kebetulan masuk dalam 3 detik ini
+                    if (!adaOrderMasuk() && typeof a.hentikanDeringOrder === 'function') { try { a.hentikanDeringOrder(); } catch (e) {} }
+                }, 3000);
+                return;
+            } catch (e) {}
+        }
+        if (!tampil && a && typeof a.triggerOrderNotification === 'function') {
+            try { a.triggerOrderNotification('\uD83D\uDCCD ' + judul, isi); return; } catch (e) {}
+        }
         try {
             var C = window.AudioContext || window.webkitAudioContext; if (!C) return;
             var ac = new C(), t = ac.currentTime;
+            if (ac.state === 'suspended' && ac.resume) ac.resume();
             [0, 0.35, 0.7].forEach(function (d) {
                 var o = ac.createOscillator(), g = ac.createGain();
                 o.type = 'sine'; o.frequency.value = 880; o.connect(g); g.connect(ac.destination);

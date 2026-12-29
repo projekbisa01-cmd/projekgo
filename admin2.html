@@ -6350,7 +6350,18 @@
 
         const app = initializeApp(firebaseConfig);
         const auth = getAuth(app);
-        const db = getFirestore(app);
+        // (29 Des 2026) HEMAT BACA: data Firestore disimpan juga di perangkat (cache lokal, seperti aplikasi rider).
+        // Saat halaman dimuat ulang, pantauan melanjutkan dari cache dan server hanya mengirim data yang BERUBAH
+        // (selama jedanya < 30 menit), bukan membaca ulang semuanya. Tetap realtime; bisa dibuka di beberapa tab.
+        // Kalau browser tidak mendukung (mis. mode penyamaran), otomatis kembali ke cara lama.
+        const db = (() => {
+            try {
+                return __fsSemua.initializeFirestore(app, { localCache: __fsSemua.persistentLocalCache({ tabManager: __fsSemua.persistentMultipleTabManager() }) });
+            } catch (e) {
+                console.warn('[Hemat baca] cache lokal tidak aktif:', e && e.message);
+                return getFirestore(app);
+            }
+        })();
 
         const GAS_CUSTOMER_URL = "https://script.google.com/macros/s/AKfycbxeZvbZb8had2uY-P_Nr44AwWcwxfGuwyn1QHHW5eFJz1IKsN-WGvhrbp16tNg5IzKw/exec";
 
@@ -10963,6 +10974,9 @@
         function startRiderListener() {
             const statusCol = collection(db, 'status_rider_aktif');
             onSnapshot(statusCol, (snapshot) => {
+                // (29 Des 2026) cache lokal: abaikan data cache sebelum data server pertama datang (supaya tidak ada aksi dari data lama)
+                if (snapshot.metadata.fromCache && !window.__hbStatusServer) return;
+                if (!snapshot.metadata.fromCache) window.__hbStatusServer = true;
                 if (!snapshot.metadata.fromCache) antreSiap.status = true;
                 snapshot.docChanges().forEach((change) => {
                     const data = bersihStatusRider(change.doc.data());
@@ -13807,12 +13821,17 @@
             const q = query(ordersCol, where("status", "in", ["assigned", "processing", "missed", "unassigned"]));
             
             onSnapshot(q, (snapshot) => {
+                // (29 Des 2026) cache lokal: abaikan data cache sebelum data server pertama; pada data server pertama,
+                // order yang selesai SELAMA admin tertutup tidak diproses ulang (sama seperti sebelum ada cache).
+                if (snapshot.metadata.fromCache && !window.__hbOrderServer) return;
+                const hbAwal = !window.__hbOrderServer;
+                if (!snapshot.metadata.fromCache) window.__hbOrderServer = true;
                 if (!snapshot.metadata.fromCache) antreSiap.order = true;   // (17 Des 2026) nomor antrean baru boleh ditulis setelah data order lengkap
                 const newGlobalOrders = [];
                 let hasNewOrder = false;
 
                 // --- MEKANISME KOREKSI RIDER (Mendeteksi order selesai) ---
-                snapshot.docChanges().forEach(change => {
+                (hbAwal ? [] : snapshot.docChanges()).forEach(change => {
                     if (change.type === 'removed') {
                         const orderData = change.doc.data();
                         if (orderData && orderData.antar_id && typeof window.akOrderHilang === 'function') window.akOrderHilang(change.doc.id, orderData);   // ANTAR HEMAT
@@ -13968,6 +13987,8 @@
                 if (window.__akJalan) return; window.__akJalan = true;
                 const q = query(collection(db, 'antar_permintaan'), where('status', 'in', ['menunggu', 'diproses', 'dibawa']));
                 onSnapshot(q, (snap) => {
+                    if (snap.metadata.fromCache && !window.__hbAkServer) return;   // (29 Des 2026) cache lokal: tunggu data server
+                    if (!snap.metadata.fromCache) window.__hbAkServer = true;
                     akData = snap.docs.map(d => ({ id: d.id, ...d.data() }));
                     // Bunyi + kabar untuk permintaan baru (bukan saat halaman baru dibuka, kecuali ada yang belum dilihat)
                     const baru = akData.filter(p => p.status === 'menunggu' && !akDikenal.has(p.id));
@@ -16450,7 +16471,11 @@
             detakMulai = true;
             try {
                 onSnapshot(collection(db, 'artifacts', firebaseConfig.projectId, 'public', 'data', 'detak_rider'), (snap) => {
-                    snap.docChanges().forEach(ch => {
+                    if (snap.metadata.fromCache && !window.__hbDetakServer) return;   // (29 Des 2026) cache lokal: tunggu data server
+                    const hbPenuh = !window.__hbDetakServer;                           // data server pertama: baca ulang semua dokumen
+                    if (!snap.metadata.fromCache) window.__hbDetakServer = true;
+                    if (hbPenuh) Object.keys(detakRider).forEach(k => delete detakRider[k]);
+                    (hbPenuh ? snap.docs.map(d => ({ type: 'added', doc: d })) : snap.docChanges()).forEach(ch => {
                         const uid = String(ch.doc.id).trim().toUpperCase();
                         if (ch.type === 'removed') { delete detakRider[uid]; return; }
                         const d = ch.doc.data() || {};
@@ -40117,4 +40142,4 @@
     </script>
     <!-- (28 Des 2026) AKHIR TAB "BELUM ADA PEMILIK" -->
 </body>
-</html>
+</html>
