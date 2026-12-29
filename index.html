@@ -35082,26 +35082,37 @@ window.PembuatQR = PembuatQR;
     // (28 Des 2026) bunyi pop up pengingat: pakai notifikasi berbunyi dari APK (sama seperti notifikasi order),
     // getar dari APK, dan bunyi "beep" cadangan kalau dibuka di browser biasa.
     function bunyiIngat(judul, isi) {
-        // (29 Des 2026) diperbaiki: saat aplikasi TAMPIL, notifikasi HP tidak berbunyi (Android membisukan notifikasi
-        // aplikasi yang sedang dibuka). Jadi saat tampil dipakai suara order ProjekGo dari APK (mulaiDeringOrder)
-        // selama 3 detik lalu dihentikan; saat aplikasi di belakang dipakai notifikasi HP seperti biasa.
+        // (29 Des 2026, perbaikan ke-2) Cara bunyi:
+        // 1) Notifikasi HP SELALU dikirim (seperti versi 28 Des yang terbukti membuka aplikasi dari belakang).
+        // 2) Suara order ProjekGo 3 detik HANYA kalau pop up muncul saat aplikasi sedang tampil (notifikasi HP
+        //    tidak berbunyi untuk aplikasi yang sedang dibuka). Kalau aplikasi di belakang, notifikasi HP sendiri
+        //    yang berbunyi & membuka aplikasi, jadi tidak ditambah dering lagi (bunyi tetap 1 kali).
         var a = window.AndroidInterface;
+        S.dering = false;
         try { if (a && typeof a.getarHalus === 'function') a.getarHalus(600); else if (navigator.vibrate) navigator.vibrate([300, 150, 300]); } catch (e) {}
-        var tampil = !document.hidden && window.__appDepan !== false;
-        var adaOrderMasuk = function () { return !!window.currentIncomingOrderId; };
-        if (tampil && a && typeof a.mulaiDeringOrder === 'function' && !adaOrderMasuk()) {
+        if (a && typeof a.triggerOrderNotification === 'function') { try { a.triggerOrderNotification('\uD83D\uDCCD ' + judul, isi); } catch (e) {} }
+        if (aplikasiTampil()) deringSekali();
+        else if (!(a && typeof a.mulaiDeringOrder === 'function') && !(a && typeof a.triggerOrderNotification === 'function')) beepCadangan();
+    }
+    function aplikasiTampil() {
+        if (typeof window.__appDepan === 'boolean') return window.__appDepan && document.visibilityState === 'visible';
+        return document.visibilityState === 'visible';
+    }
+    function deringSekali() {
+        if (S.dering || !S.pop) return;
+        var a = window.AndroidInterface;
+        if (window.currentIncomingOrderId) return;   // ada order baru yang sedang berdering: jangan diganggu
+        S.dering = true;
+        if (a && typeof a.mulaiDeringOrder === 'function') {
             try {
                 a.mulaiDeringOrder();
-                setTimeout(function () {
-                    // jangan memotong dering order baru yang kebetulan masuk dalam 3 detik ini
-                    if (!adaOrderMasuk() && typeof a.hentikanDeringOrder === 'function') { try { a.hentikanDeringOrder(); } catch (e) {} }
-                }, 3000);
+                setTimeout(function () { if (!window.currentIncomingOrderId && typeof a.hentikanDeringOrder === 'function') { try { a.hentikanDeringOrder(); } catch (e) {} } }, 3000);
                 return;
             } catch (e) {}
         }
-        if (!tampil && a && typeof a.triggerOrderNotification === 'function') {
-            try { a.triggerOrderNotification('\uD83D\uDCCD ' + judul, isi); return; } catch (e) {}
-        }
+        beepCadangan();
+    }
+    function beepCadangan() {
         try {
             var C = window.AudioContext || window.webkitAudioContext; if (!C) return;
             var ac = new C(), t = ac.currentTime;
