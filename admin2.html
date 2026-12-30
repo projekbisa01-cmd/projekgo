@@ -1,6 +1,113 @@
 <!DOCTYPE html>
 <html lang="id">
 <head>
+    <!-- (30 Des 2026) ALAT UKUR BACAAN FIRESTORE (penghitung, bagian 1 dari 2).
+         Setiap pantauan (onSnapshot) dan pengambilan (getDoc/getDocs/...) di aplikasi admin dibungkus supaya
+         jumlah dokumen yang DIBACA DARI SERVER dihitung per bagian (koleksi + baris kode). Tidak mengubah data
+         yang diterima aplikasi. Hasilnya dikirim berkala oleh bagian 2 (di bawah halaman) ke hemat_ukur. -->
+    <script>
+    (function () {
+        var U = window.__ukData = window.__ukData || { l: {}, s: {}, total: 0 };
+        var PREFIX = 'artifacts/onbid-2f87a/public/data/';
+        function ringkasPath(p) {
+            p = String(p || '');
+            if (p.indexOf(PREFIX) === 0) p = p.slice(PREFIX.length);
+            var seg = p.split('/');
+            for (var i = 1; i < seg.length; i += 2) {
+                // id dokumen yang berupa kode/UID diganti * supaya per koleksi terkumpul jadi satu
+                if (/[0-9A-Z]/.test(seg[i]) || seg[i].length > 16) seg[i] = '*';
+            }
+            return seg.join('>');
+        }
+        function pathDari(ref) {
+            try {
+                if (!ref) return '?';
+                if (typeof ref.path === 'string') return ringkasPath(ref.path);
+                var q = ref._query;
+                if (q) {
+                    var p = q.path && (q.path.canonicalString ? q.path.canonicalString() : (q.path.segments || []).join('/'));
+                    if (q.collectionGroup) p = (p ? p + '/' : '') + q.collectionGroup + ' (grup)';
+                    var filt = '';
+                    try { filt = (q.filters && q.filters.length) ? ' [filter]' : ''; } catch (e) {}
+                    return ringkasPath(p) + filt;
+                }
+            } catch (e) {}
+            return '?';
+        }
+        function __ukBaris() {
+            try {
+                var st = String(new Error().stack || '').split('\n');
+                for (var i = 0; i < st.length; i++) {
+                    var l = st[i];
+                    if (l.indexOf('__uk') >= 0 || l.indexOf('Error') === 0) continue;
+                    var m = /:(\d+):\d+\)?\s*$/.exec(l);
+                    if (m && l.indexOf('gstatic') < 0) return 'L' + m[1];
+                }
+            } catch (e) {}
+            return 'L?';
+        }
+        function catat(kunci, n) {
+            if (!(n > 0)) return;
+            U.l[kunci] = (U.l[kunci] || 0) + n;
+            U.s[kunci] = (U.s[kunci] || 0) + 1;
+            U.total += n;
+            U.kotor = true;
+        }
+        window.__ukCatat = catat;
+        function hitungSnap(snap, awal) {
+            try {
+                var md = snap && snap.metadata;
+                if (!md || md.fromCache || md.hasPendingWrites) return 0;      // dari cache / tulisan sendiri: tidak dibayar
+                if (typeof snap.docChanges === 'function') {                     // QuerySnapshot
+                    var n = snap.docChanges().length;
+                    if (awal.pertama) { awal.pertama = false; if (n === 0) n = 1; }   // query kosong tetap dihitung 1
+                    return n;
+                }
+                return 1;                                                        // DocumentSnapshot
+            } catch (e) { return 0; }
+        }
+        // pembungkus onSnapshot: fungsi "next" (argumen fungsi pertama atau objek {next}) dibungkus penghitung
+        window.__ukS = function (asli) {
+            if (typeof asli !== 'function' || asli.__ukBungkus) return asli;
+            var f = function __ukPantau() {
+                var a = Array.prototype.slice.call(arguments);
+                var kunci = 'pantau ' + pathDari(a[0]) + ' @' + __ukBaris();
+                var awal = { pertama: true };
+                for (var i = 1; i < a.length; i++) {
+                    if (typeof a[i] === 'function') {
+                        var cb = a[i];
+                        a[i] = function (snap) { catat(kunci, hitungSnap(snap, awal)); return cb.apply(this, arguments); };
+                        break;
+                    }
+                    if (a[i] && typeof a[i] === 'object' && typeof a[i].next === 'function') {
+                        var o = a[i], nx = o.next;
+                        a[i] = Object.assign({}, o, { next: function (snap) { catat(kunci, hitungSnap(snap, awal)); return nx.apply(o, arguments); } });
+                        break;
+                    }
+                }
+                return asli.apply(this, a);
+            };
+            f.__ukBungkus = true;
+            return f;
+        };
+        // pembungkus get: getDoc/getDocFromServer = 1, getDocs/getDocsFromServer = jumlah dokumen (minimal 1), hitung = 1
+        window.__ukG = function (jenis, asli) {
+            if (typeof asli !== 'function' || asli.__ukBungkus) return asli;
+            var f = function __ukAmbil() {
+                var a = arguments, kunci = 'ambil ' + pathDari(a[0]) + ' @' + __ukBaris();
+                return Promise.resolve(asli.apply(this, a)).then(function (hasil) {
+                    try {
+                        if (jenis === 'docs') catat(kunci, Math.max(1, (hasil && hasil.size) || 0));
+                        else catat(kunci, 1);
+                    } catch (e) {}
+                    return hasil;
+                });
+            };
+            f.__ukBungkus = true;
+            return f;
+        };
+    })();
+    </script>
     <meta charset="UTF-8">
     <script>
     // FORMAT TANGGAL TAMPILAN ADMIN (15 Okt 2026): "15 Oktober 2026".
@@ -4232,7 +4339,7 @@
                         <h2><span class="n">1</span>Catat bukti dari grup <small id="tf-nextNo"></small></h2>
                         <div id="tf-fCatat">
                             <!-- 2 Nov 2026: ceklis QRIS ProjekGo jadi langkah pertama pencatatan -->
-                            <label class="cb tf-cbpg" id="tf-fCbWrap"><input type="checkbox" id="tf-fMasuk"><span>Transfer ke <b>QRIS ProjekGo</b> (bukti menunjukkan uang masuk ke ProjekGo)</span></label>
+                            <label class="cb tf-cbpg" id="tf-fCbWrap" hidden style="display:none"><!-- (30 Des 2026) ceklis dihapus dari layar: sudah ada pop up "Masuk ke rekening ProjekGo?" sesudah input --><input type="checkbox" id="tf-fMasuk"><span>Transfer ke <b>QRIS ProjekGo</b> (bukti menunjukkan uang masuk ke ProjekGo)</span></label>
                             <div class="grid">
                                 <label>Kode transfer rider<input id="tf-fKode" list="tf-dlRider" required maxlength="10" placeholder="mis. A01" autocapitalize="characters" autocomplete="off"></label>
                                 <label>Nama rekening (otomatis)<input id="tf-fNama" readonly tabindex="-1" placeholder="terisi dari kode"></label>
@@ -6292,7 +6399,8 @@
     <script type="module">
         import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
         import { getAuth, initializeAuth, inMemoryPersistence, signInAnonymously, onAuthStateChanged, signInWithCustomToken, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-        import { getFirestore, collection, doc, setDoc, onSnapshot, serverTimestamp, query, orderBy, where, limit, deleteDoc, updateDoc, runTransaction, addDoc, getDoc, increment, getDocs, getDocsFromServer, writeBatch, deleteField } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        import { getFirestore, collection, doc, setDoc, onSnapshot as __ukR_onSnapshot, serverTimestamp, query, orderBy, where, limit, deleteDoc, updateDoc, runTransaction, addDoc, getDoc as __ukR_getDoc, increment, getDocs as __ukR_getDocs, getDocsFromServer as __ukR_getDocsFromServer, writeBatch, deleteField } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        const onSnapshot = window.__ukS(__ukR_onSnapshot); const getDoc = window.__ukG('doc', __ukR_getDoc); const getDocs = window.__ukG('docs', __ukR_getDocs); const getDocsFromServer = window.__ukG('docs', __ukR_getDocsFromServer);   // (30 Des 2026) alat ukur bacaan
         import * as __fsSemua from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
 
         // ================= PENYARING DATA MASUK (ANTI SKRIP TITIPAN) =================
@@ -11593,7 +11701,7 @@
 
         async function lvHitungRider(uid, w) {
             const col = collection(db, 'artifacts', firebaseConfig.projectId, 'users', uid, 'daily_orders');
-            const agg = await __fsSemua.getCountFromServer(query(col, where('Tanggal', '>=', w.mulai), where('Tanggal', '<=', w.selesai)));
+            const agg = await window.__ukG('doc', __fsSemua.getCountFromServer)(query(col, where('Tanggal', '>=', w.mulai), where('Tanggal', '<=', w.selesai)));
             const order = Math.max(0, Math.floor(Number(agg.data().count) || 0));
             let nUlasan = 0, semua5 = true, ulasanOk = true;
             try {
@@ -16985,7 +17093,7 @@
                         r.addEventListener('click', (e) => { if (!e.target.closest('button')) prBukaLihat(d.id, x); });
                     }
                     if (!PR_ID.test(d.id) || typeof __fsSemua.getCountFromServer !== 'function') { kanan.textContent = ''; return; }
-                    __fsSemua.getCountFromServer(query(collection(db, 'artifacts', firebaseConfig.projectId, 'public', 'data', 'pesan_dibaca'), where('pesan_id', '==', d.id)))
+                    window.__ukG('doc', __fsSemua.getCountFromServer)(query(collection(db, 'artifacts', firebaseConfig.projectId, 'public', 'data', 'pesan_dibaca'), where('pesan_id', '==', d.id)))
                         .then(c => { const n = c.data().count, t = parseInt(x.n_target, 10) || 0; kanan.textContent = 'Dibaca ' + n + (t ? '/' + t : ''); kanan.classList.toggle('ok', t > 0 && n >= t * 0.75); })
                         .catch(() => { kanan.textContent = ''; });
                 });
@@ -17304,7 +17412,7 @@
             const el = prEl('div', 'pr-tgl fm-tgl', '📝 Formulir · batas ' + fmTglBaca(prMs(x.batas) || Number(x.batas) || 0) + (x.kunci ? ' · 🔒' : '') + ' · diisi …');
             r.appendChild(el);
             if (typeof __fsSemua.getCountFromServer !== 'function') return;
-            __fsSemua.getCountFromServer(query(collection(db, 'artifacts', firebaseConfig.projectId, 'public', 'data', 'form_jawaban'), where('pesan_id', '==', id)))
+            window.__ukG('doc', __fsSemua.getCountFromServer)(query(collection(db, 'artifacts', firebaseConfig.projectId, 'public', 'data', 'form_jawaban'), where('pesan_id', '==', id)))
                 .then(c => { el.textContent = el.textContent.replace('diisi …', 'diisi ' + c.data().count + (parseInt(x.n_target, 10) ? '/' + parseInt(x.n_target, 10) : '')); })
                 .catch(() => { el.textContent = el.textContent.replace(' · diisi …', ''); });
         }
@@ -21581,7 +21689,7 @@
                         // kalau belum -> pakai cara lama di bawah supaya Top Up harian tidak macet.
                         let sudahAda = false;
                         try {
-                            const sL = await __fsSemua.getDocFromServer(doc(db, 'artifacts', firebaseConfig.projectId, 'public', 'data', 'riwayat_potongan', 'tu_' + tx.idem));
+                            const sL = await window.__ukG('doc', __fsSemua.getDocFromServer)(doc(db, 'artifacts', firebaseConfig.projectId, 'public', 'data', 'riwayat_potongan', 'tu_' + tx.idem));
                             if (sL.exists()) { sudahAda = true; const l = sL.data(); if (Number.isFinite(l.saldo_sebelum)) tx.current = l.saldo_sebelum; if (Number.isFinite(l.saldo_sesudah)) tx.newSaldo = l.saldo_sesudah; }
                         } catch (eCek) {
                             window.showAlert('Gagal', 'Top up belum tercatat. Periksa internet, lalu tekan PIN lagi. Tidak akan dobel.', 'error');
@@ -21638,7 +21746,7 @@
                         }
                         // server tidak bisa dihubungi: sudah tercatat server? (sinyal putus setelah server selesai)
                         try {
-                            const sL = await __fsSemua.getDocFromServer(ledRefK);
+                            const sL = await window.__ukG('doc', __fsSemua.getDocFromServer)(ledRefK);
                             if (sL.exists()) { koreksiServer = true; const l = sL.data(); if (Number.isFinite(l.saldo_sebelum)) tx.current = l.saldo_sebelum; if (Number.isFinite(l.saldo_sesudah)) tx.newSaldo = l.saldo_sesudah; }
                         } catch (eCek) {
                             window.showAlert('Gagal', 'Koreksi saldo belum tercatat. Periksa internet, lalu tekan PIN lagi. Tidak akan dobel.', 'error');
@@ -28736,7 +28844,7 @@
                 const akt = S.petugas.filter(x => x.aktif).sort((a, b) => String(a.nama).localeCompare(String(b.nama)));
                 const pilih = (id) => {
                     S.petugasId = id; lsSet('tf_petugas', id); lsSet('tf_putaran_tuntas', '');
-                    w.remove(); renderTop(); try { g('tf-fMasuk').focus(); } catch (e) {}
+                    w.remove(); renderTop(); try { g('tf-fKode').focus(); } catch (e) {}
                 };
                 akt.forEach(x => { const b = document.createElement('button'); b.type = 'button'; b.textContent = x.nama; b.addEventListener('click', () => pilih(x.id)); k.appendChild(b); });
                 const tb = document.createElement('button'); tb.type = 'button'; tb.className = 'tb'; tb.textContent = '+ Nama belum ada? Tambah nama';
@@ -29745,6 +29853,8 @@
                     }
                     toast((J.ms != null ? 'Jam ' : '') + jamIsi + ' tersimpan: No ' + t.no + ' ' + t.kodeRider + ' ' + rp(t.nominal));
                     await reloadHist();
+                    // (30 Des 2026) bukti sudah ada: baru sekarang tanya "Masuk ke rekening ProjekGo?" (kecuali pelanggan khusus)
+                    if (!t.khusus) { S.okId = t.id; S.okAsal = 'jam'; S.okRek = true; bukaRekPop(); }
                 },
                 async step(t, b) {
                     const n = Number(b.dataset.tfstep);
@@ -29752,7 +29862,7 @@
                     if (n !== S.step) { S.step = n; S.v3 = ''; }
                     renderKerja();
                     const nav = g('tf-stepnav'); if (nav && nav.getBoundingClientRect().top < 0) nav.scrollIntoView({block: 'start'});
-                    if (n === 1) setTimeout(() => g('tf-fMasuk').focus(), 0);
+                    if (n === 1) setTimeout(() => g('tf-fKode').focus(), 0);
                 },
                 async c4ok(t) {
                     if (!cekLokal(t, 'diteruskan')) return;
@@ -29831,12 +29941,12 @@
                 async okedit() {
                     const t = dataOkPop(); if (!t) return;
                     g('tf-okPop').hidden = true;
-                    try { await ACT.ubah(t, {alasanAwal: 'Salah input'}); } finally { g('tf-fMasuk').focus(); }
+                    try { await ACT.ubah(t, {alasanAwal: 'Salah input'}); } finally { g('tf-fKode').focus(); }
                 },
                 async okhapus() {
                     const t = dataOkPop(); if (!t) return;
                     g('tf-okPop').hidden = true;
-                    try { await ACT.batal(t, {alasanAwal: 'Salah input'}); } finally { g('tf-fMasuk').focus(); }
+                    try { await ACT.batal(t, {alasanAwal: 'Salah input'}); } finally { g('tf-fKode').focus(); }
                 },
                 // (4 Nov 2026) Hapus di Cek UID. Data sudah lewat tahap 1, jadi mengikuti aturan batal yang ada: akun admin perlu
                 // sandi owner, owner cukup konfirmasi. Tidak benar-benar dihapus: status menjadi "batal" + alasan, jejaknya tetap di Log.
@@ -29946,7 +30056,12 @@
             function tutupOkPop() {
                 if (g('tf-okTutup').disabled) return;   // masih hitungan mundur
                 g('tf-okPop').hidden = true;
+                if (S.okRek === false) { fokusSesudahRek(); return; }   // (30 Des 2026) pelanggan khusus / jam belum ada
                 bukaRekPop();
+            }
+            function fokusSesudahRek() {   // (30 Des 2026) ceklis sudah tidak ada: kembali ke kolom kode untuk input berikutnya
+                if (S.okAsal === 'jam') return;
+                try { g('tf-fKode').focus(); } catch (e) {}
             }
             function bukaRekPop() {
                 const t = findT(S.okId), isi = g('tf-rekIsi');
@@ -29957,7 +30072,7 @@
             }
             g('tf-rekYa').addEventListener('click', () => {
                 if (g('tf-rekYa').disabled) return;
-                g('tf-rekPop').hidden = true; g('tf-fMasuk').focus();
+                g('tf-rekPop').hidden = true; fokusSesudahRek();
             });
             // Bukan ke rekening ProjekGo: hapus data yang baru dicatat. Admin perlu sandi owner, owner cukup konfirmasi.
             // Tidak benar-benar dihapus: status "batal" + alasan, jejaknya tetap di Log (sama seperti Hapus di Cek UID).
@@ -29966,7 +30081,9 @@
                 if (!t) return toast('Data masih dimuat, coba lagi sebentar.', 'bad');
                 g('tf-rekPop').hidden = true;
                 try {
-                    if (t.status !== 'dicatat') return toast('Data sudah lewat langkah 1. Hapus lewat tombol Batalkan di daftar.', 'bad');
+                    if (t.status !== 'dicatat') return toast(S.okAsal === 'jam'
+                        ? 'Data No ' + t.no + ' sudah diproses (lewat langkah 1). Laporkan ke owner untuk dikoreksi.'
+                        : 'Data sudah lewat langkah 1. Hapus lewat tombol Batalkan di daftar.', 'bad');
                     if (S.role !== 'pemilik' && !needP()) return;
                     const peminta = S.role === 'pemilik' ? '' : ' (diminta ' + pNama(S.petugasId) + ')';
                     const ok = await mintaOwner('Hapus data No ' + t.no + '?',
@@ -29979,7 +30096,7 @@
                             return [up(t, {status: 'batal', batalAlasan: x.alasan, dibatalkanOleh: em, dibatalkanAt: NOW}), logOp('hapus (bukan rek ProjekGo)', t.id, x.alasan + peminta, ringkas(t) + ' [' + t.status + ']', 'BATAL')];
                         });
                     if (ok) { toast('Data No ' + t.no + ' dihapus'); await reloadHist(); }
-                } finally { g('tf-fMasuk').focus(); }
+                } finally { fokusSesudahRek(); }
             }));
             function okPop(no, kode, nama, nominal, jamTxt, tgl) {
                 S.okId = tgl + '_' + no;   // (4 Nov 2026) dipakai tombol Edit & Hapus di popup (id sama dengan B.tambahTiket)
@@ -30025,11 +30142,8 @@
                 if (okPopBuka()) return;   // popup Tercatat masih terbuka: tekan OK dulu
                 if (miripModal(g('tf-fPel').value)) { cekPelModal(); return toast('Modal tidak dicatat di sini. Tekan "Catat di tab Modal rider".', 'bad'); }   // (25 Nov 2026)
                 if (transaksiJalan().length) { renderKerja(); return toast('Input baru dikunci: selesaikan dulu daftar yang berjalan sampai Cek akhir.', 'bad'); }
-                // Ceklis wajib: bukti menunjukkan uang masuk ke QRIS ProjekGo (dulu ada di tahap 2). Diperiksa paling awal karena jadi langkah pertama.
-                if (!g('tf-fMasuk').checked) {
-                    g('tf-fCbWrap').classList.add('need'); g('tf-fMasuk').focus();
-                    return toast('Centang dulu "Transfer ke QRIS ProjekGo" setelah memastikan di bukti uangnya masuk ke ProjekGo.', 'bad');
-                }
+                // (30 Des 2026) ceklis "Transfer ke QRIS ProjekGo" DIHAPUS: pengecekan rekening sekarang lewat pop up
+                // "Masuk ke rekening ProjekGo?" sesudah input (kecuali pelanggan khusus & jam belum ada).
                 const wajib = ['tf-fKode', 'tf-fNominal', 'tf-fPel', 'tf-fJam'].map(g).find(x => !x.checkValidity());
                 if (wajib) { wajib.reportValidity(); return; }
                 if (!needP()) return;
@@ -30080,10 +30194,14 @@
                     const v = await ask({title: 'Nominal besar, sudah benar?', ok: 'Ya, nominal benar', info: '<div class="big">' + esc(rp(nominal)) + '</div><p>untuk ' + esc(kode) + ' ' + esc(r.nama) + '</p>'});
                     if (!v) return;
                 }
+                // (30 Des 2026) pop up "Masuk ke rekening ProjekGo?" TIDAK ditampilkan untuk pelanggan khusus dan untuk
+                // transfer yang belum ada jam (bukti menyusul); pop up muncul nanti saat jamnya diisi di tab "Belum ada jam".
+                const tanpaCekRek = g('tf-fKhusus').checked || (J.ms == null && J.teks === JAM_KOSONG);
                 const no = await B.tambahTiket(tgl, Object.assign({kodeRider: kode, namaRider: r.nama, nominal: nominal, pelanggan: pel, waktuTransfer: J.ms, jamTeks: J.teks, status: 'dicatat'}, st('dicatat'), (g('tf-fKhusus').checked ? {khusus: true} : {})));
                 g('tf-fKode').value = ''; g('tf-fNama').value = ''; g('tf-fNominal').value = ''; g('tf-fPel').value = ''; g('tf-fJam').value = '';
                 g('tf-fMasuk').checked = false; g('tf-fCbWrap').classList.remove('need'); syncNama();
                 g('tf-fKhusus').checked = false;   // (25 Okt 2026) ceklis pelanggan khusus selalu kembali kosong
+                S.okRek = !tanpaCekRek; S.okAsal = 'catat';
                 okPop(no, kode, r.nama, nominal, J.ms ? jam(J.ms) : J.teks, tgl);
             });
             g('tf-fBtn').addEventListener('click', kirimCatat);
@@ -30997,11 +31115,11 @@
             const tolak = m => { const e = new Error(m); e.kode = 'tolak'; return e; };
             const tabelSaldo = jenis => jenis === 'saldo' ? 'rider_balances' : 'rider_tabungan';
             return {
-                watch: (filters, cb, err) => fs.onSnapshot(fs.query(kol('topup_tiket'), ...filters.map(f => fs.where(f[0], '==', f[1]))), s => cb(s.docs.map(dari)), err),
-                watchPetugas: (cb, err) => fs.onSnapshot(kol('transfer_petugas'), s => cb(s.docs.map(dari)), err),
-                daftarTanggal: async (jenis, tgl) => (await fs.getDocs(fs.query(kol('topup_tiket'), fs.where('jenis', '==', jenis), fs.where('tanggal', '==', tgl)))).docs.map(dari).filter(t => t.status !== 'batal'),
-                getTiket: async id => { const s = await fs.getDoc(fs.doc(db, 'topup_tiket', id)); return s.exists() ? dari(s) : null; },
-                getSaldo: async (jenis, uid) => { const s = await fs.getDoc(pd(tabelSaldo(jenis), uid)); return s.exists() ? (s.data().saldo === undefined ? 0 : Number(s.data().saldo)) : null; },
+                watch: (filters, cb, err) => window.__ukS(fs.onSnapshot)(fs.query(kol('topup_tiket'), ...filters.map(f => fs.where(f[0], '==', f[1]))), s => cb(s.docs.map(dari)), err),
+                watchPetugas: (cb, err) => window.__ukS(fs.onSnapshot)(kol('transfer_petugas'), s => cb(s.docs.map(dari)), err),
+                daftarTanggal: async (jenis, tgl) => (await window.__ukG('docs', fs.getDocs)(fs.query(kol('topup_tiket'), fs.where('jenis', '==', jenis), fs.where('tanggal', '==', tgl)))).docs.map(dari).filter(t => t.status !== 'batal'),
+                getTiket: async id => { const s = await window.__ukG('doc', fs.getDoc)(fs.doc(db, 'topup_tiket', id)); return s.exists() ? dari(s) : null; },
+                getSaldo: async (jenis, uid) => { const s = await window.__ukG('doc', fs.getDoc)(pd(tabelSaldo(jenis), uid)); return s.exists() ? (s.data().saldo === undefined ? 0 : Number(s.data().saldo)) : null; },
                 // Nomor urut per jenis & tanggal: dibaca dan ditulis dalam satu transaksi (Rules ikut memeriksa).
                 tambah: (data, petugasId) => fs.runTransaction(db, async tx => {
                     const hr = fs.doc(db, 'topup_hari', data.jenis + '_' + data.tanggal), s = await tx.get(hr);
@@ -31536,7 +31654,7 @@
                     if (lc && isFinite(Number(lc.order)) && Number(lc.order) >= 0) return Math.floor(Number(lc.order));
                 } catch (e) {}
                 const col = collection(db, 'artifacts', firebaseConfig.projectId, 'users', r.uid, 'daily_orders');
-                const agg = await __fsSemua.getCountFromServer(query(col, where('Tanggal', '>=', w.mulai), where('Tanggal', '<=', w.selesai)));
+                const agg = await window.__ukG('doc', __fsSemua.getCountFromServer)(query(col, where('Tanggal', '>=', w.mulai), where('Tanggal', '<=', w.selesai)));
                 return Math.max(0, Math.floor(Number(agg.data().count) || 0));
             }
             async function pool(tugas, fn, token) {
@@ -31889,7 +32007,7 @@
                     if (baca.length) {
                         const kol = collection(db, 'artifacts', P, 'public', 'data', 'rekap_harian');
                         if (baca.length <= 8) {
-                            const s = await Promise.all(baca.map(t => __fsSemua.getDocFromServer(doc(kol, t))));
+                            const s = await Promise.all(baca.map(t => window.__ukG('doc', __fsSemua.getDocFromServer)(doc(kol, t))));
                             s.forEach((d, i) => pasang(baca[i], d.exists() ? d.data() : null));
                         } else {
                             const s = await getDocsFromServer(query(kol, where('tanggal', '>=', baca[0]), where('tanggal', '<=', baca[baca.length - 1]), limit(JML + 5)));
@@ -32066,7 +32184,7 @@
                 });
                 if (kurang.length) {
                     const kol = collection(db, 'artifacts', P, 'public', 'data', 'rekap_harian');
-                    const s = await Promise.all(kurang.map(t => __fsSemua.getDocFromServer(doc(kol, t))));
+                    const s = await Promise.all(kurang.map(t => window.__ukG('doc', __fsSemua.getDocFromServer)(doc(kol, t))));
                     s.forEach((d, i) => { if (d.exists()) S.hari.set(kurang[i], dariRekap(d.data())); });   // hari tanpa rekap tidak disimpan, dicoba lagi lain kali
                 }
                 simpanHp();
@@ -32099,7 +32217,7 @@
                 const k = u + '|' + m.mulai; if (S.off.has(k)) return;
                 S.off.set(k, { sibuk: true }); render();
                 try {
-                    const s = await Promise.all(m.hari.map(t => __fsSemua.getDocFromServer(doc(db, 'artifacts', P, 'public', 'data', 'onbid_harian', u + '_' + t))));
+                    const s = await Promise.all(m.hari.map(t => window.__ukG('doc', __fsSemua.getDocFromServer)(doc(db, 'artifacts', P, 'public', 'data', 'onbid_harian', u + '_' + t))));
                     const awal = [], telat = [];
                     s.forEach((d, i) => {
                         if (!d.exists()) return;
@@ -34191,7 +34309,8 @@
     <script type="module">
         import { getApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
         import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-        import { getFirestore, collection, doc, onSnapshot, query, orderBy, limit, writeBatch, serverTimestamp, increment, updateDoc, getDoc, deleteField, where, getDocs, setDoc } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        import { getFirestore, collection, doc, onSnapshot as __ukR_onSnapshot, query, orderBy, limit, writeBatch, serverTimestamp, increment, updateDoc, getDoc as __ukR_getDoc, deleteField, where, getDocs as __ukR_getDocs, setDoc } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        const onSnapshot = window.__ukS(__ukR_onSnapshot); const getDoc = window.__ukG('doc', __ukR_getDoc); const getDocs = window.__ukG('docs', __ukR_getDocs);   // (30 Des 2026) alat ukur bacaan
         import { getStorage, ref as sRef, getDownloadURL, uploadBytesResumable } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js';
 
         const app = getApp();
@@ -35609,7 +35728,8 @@
     <script type="module">
         import { getApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
         import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-        import { getFirestore, collection, doc, onSnapshot, query, where, setDoc, updateDoc, deleteDoc, serverTimestamp, deleteField } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        import { getFirestore, collection, doc, onSnapshot as __ukR_onSnapshot, query, where, setDoc, updateDoc, deleteDoc, serverTimestamp, deleteField } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        const onSnapshot = window.__ukS(__ukR_onSnapshot);   // (30 Des 2026) alat ukur bacaan
         (function modalRider() {
             let app; try { app = getApp(); } catch (e) { console.warn('[Modal rider] Firebase belum siap'); return; }
             const auth = getAuth(app), db = getFirestore(app);
@@ -35931,7 +36051,8 @@
 <script type="module">
     import { getApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
     import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-    import { getFirestore, collection, doc, onSnapshot, writeBatch, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+    import { getFirestore, collection, doc, onSnapshot as __ukR_onSnapshot, writeBatch, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+    const onSnapshot = window.__ukS(__ukR_onSnapshot);   // (30 Des 2026) alat ukur bacaan
     (function blokirModal() {
         let app; try { app = getApp(); } catch (e) { console.warn('[Blokir modal] Firebase belum siap'); return; }
         const auth = getAuth(app), db = getFirestore(app);
@@ -36476,7 +36597,8 @@
     <script type="module">
         import { getApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
         import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-        import { getFirestore, collection, doc, onSnapshot, query, where, getDocs, setDoc, writeBatch, serverTimestamp, limit } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        import { getFirestore, collection, doc, onSnapshot as __ukR_onSnapshot, query, where, getDocs as __ukR_getDocs, setDoc, writeBatch, serverTimestamp, limit } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        const onSnapshot = window.__ukS(__ukR_onSnapshot); const getDocs = window.__ukG('docs', __ukR_getDocs);   // (30 Des 2026) alat ukur bacaan
         (function petaRider() {
             let app; try { app = getApp(); } catch (e) { return; }
             const auth = getAuth(app), db = getFirestore(app);
@@ -36900,7 +37022,8 @@
     <script type="module">
         import { getApp, getApps, initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
         import { initializeAuth, getAuth, inMemoryPersistence, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-        import { getFirestore, collection, doc, onSnapshot, addDoc, updateDoc, deleteDoc, writeBatch, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        import { getFirestore, collection, doc, onSnapshot as __ukR_onSnapshot, addDoc, updateDoc, deleteDoc, writeBatch, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        const onSnapshot = window.__ukS(__ukR_onSnapshot);   // (30 Des 2026) alat ukur bacaan
         (function pengeluaranBulanan() {
             const EMAIL_KEUANGAN = 'keuangan@kantor.projekgo.id';
             const KOLEKSI = 'keuangan_pengeluaran';
@@ -37305,7 +37428,8 @@
     <script type="module">
         import { getApp, getApps, initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
         import { initializeAuth, getAuth, inMemoryPersistence, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-        import { getFirestore, collection, doc, getDoc, getDocs, query, where, limit, orderBy, onSnapshot } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        import { getFirestore, collection, doc, getDoc as __ukR_getDoc, getDocs as __ukR_getDocs, query, where, limit, orderBy, onSnapshot as __ukR_onSnapshot } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        const getDoc = window.__ukG('doc', __ukR_getDoc); const getDocs = window.__ukG('docs', __ukR_getDocs); const onSnapshot = window.__ukS(__ukR_onSnapshot);   // (30 Des 2026) alat ukur bacaan
         import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
         (function bukuMutasiSaldo() {
             const EMAIL_PEMILIK = 'projekbisa01@gmail.com';
@@ -37820,7 +37944,8 @@
     <script type="module">
         import { getApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
         import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-        import { getFirestore, doc, onSnapshot, setDoc, updateDoc, deleteField, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        import { getFirestore, doc, onSnapshot as __ukR_onSnapshot, setDoc, updateDoc, deleteField, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        const onSnapshot = window.__ukS(__ukR_onSnapshot);   // (30 Des 2026) alat ukur bacaan
         (function pengingatJamPending() {
             let app; try { app = getApp(); } catch (e) { console.warn('[Pengingat jam] Firebase belum siap'); return; }
             const auth = getAuth(app), db = getFirestore(app);
@@ -38629,7 +38754,8 @@
     <script type="module">
         import { getApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
         import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-        import { getFirestore, collection, doc, onSnapshot, query, where, getDoc, getDocs, setDoc, updateDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        import { getFirestore, collection, doc, onSnapshot as __ukR_onSnapshot, query, where, getDoc as __ukR_getDoc, getDocs as __ukR_getDocs, setDoc, updateDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        const onSnapshot = window.__ukS(__ukR_onSnapshot); const getDoc = window.__ukG('doc', __ukR_getDoc); const getDocs = window.__ukG('docs', __ukR_getDocs);   // (30 Des 2026) alat ukur bacaan
         (function pesananFoodAdmin() {
             let app; try { app = getApp(); } catch (e) { return; }
             const auth = getAuth(app), db = getFirestore(app);
@@ -39173,7 +39299,8 @@
     <script type="module">
         import { getApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
         import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-        import { getFirestore, doc, onSnapshot, setDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        import { getFirestore, doc, onSnapshot as __ukR_onSnapshot, setDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        const onSnapshot = window.__ukS(__ukR_onSnapshot);   // (30 Des 2026) alat ukur bacaan
         (function orderOtomatisDanTambahan() {
             let app; try { app = getApp(); } catch (e) { return; }
             const auth = getAuth(app), db = getFirestore(app);
@@ -39523,7 +39650,8 @@
     <script type="module">
         import { getApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
         import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-        import { getFirestore, doc, onSnapshot, setDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        import { getFirestore, doc, onSnapshot as __ukR_onSnapshot, setDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        const onSnapshot = window.__ukS(__ukR_onSnapshot);   // (30 Des 2026) alat ukur bacaan
         (function gambarHeaderPelanggan() {
             let app; try { app = getApp(); } catch (e) { return; }
             const auth = getAuth(app), db = getFirestore(app);
@@ -39735,7 +39863,8 @@
     <script type="module">
         import { getApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
         import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-        import { getFirestore, doc, onSnapshot } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        import { getFirestore, doc, onSnapshot as __ukR_onSnapshot } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        const onSnapshot = window.__ukS(__ukR_onSnapshot);   // (30 Des 2026) alat ukur bacaan
         (function statusRiderKeluar() {
             let app; try { app = getApp(); } catch (e) { console.warn('[Rider keluar] Firebase belum siap'); return; }
             const auth = getAuth(app), db = getFirestore(app);
@@ -39819,7 +39948,8 @@
     <script type="module">
         import { getApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
         import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
-        import { getFirestore, collection, query, where, limit, onSnapshot, getDocs, addDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        import { getFirestore, collection, query, where, limit, onSnapshot as __ukR_onSnapshot, getDocs as __ukR_getDocs, addDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        const onSnapshot = window.__ukS(__ukR_onSnapshot); const getDocs = window.__ukG('docs', __ukR_getDocs);   // (30 Des 2026) alat ukur bacaan
         (function tfBelumPemilik() {
             let app; try { app = getApp(); } catch (e) { console.warn('[Belum ada pemilik] Firebase belum siap'); return; }
             const auth = getAuth(app), db = getFirestore(app);
@@ -40141,5 +40271,198 @@
         })();
     </script>
     <!-- (28 Des 2026) AKHIR TAB "BELUM ADA PEMILIK" -->
+
+    <!-- (30 Des 2026) ALAT UKUR BACAAN FIRESTORE (bagian 2 dari 2): kirim hitungan & laporan untuk owner.
+         Data: artifacts/onbid-2f87a/public/data/hemat_ukur/{tanggal}_{perangkat} (aturan umum admin, tanpa rules baru).
+         Dikirim tiap 15 menit dan saat aplikasi ditinggal (1 tulisan per perangkat). Laporan: Menu Lainnya > Ukur Bacaan (owner). -->
+    <style>
+        #uk-pop{position:fixed;inset:0;z-index:99990;background:rgba(15,23,42,.55);display:flex;align-items:flex-end;justify-content:center}
+        #uk-pop[hidden]{display:none}
+        #uk-pop .uk-box{background:#fff;width:100%;max-width:720px;max-height:92vh;border-radius:18px 18px 0 0;display:flex;flex-direction:column;font:13px/1.45 system-ui,Segoe UI,Roboto,sans-serif;color:#0f172a}
+        #uk-pop .uk-head{padding:14px 16px 8px;border-bottom:1px solid #e2e8f0}
+        #uk-pop .uk-head h3{margin:0;font-size:16px;font-weight:800}
+        #uk-pop .uk-head p{margin:4px 0 0;color:#64748b;font-size:12px}
+        #uk-pop .uk-bar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px}
+        #uk-pop .uk-bar button,#uk-pop .uk-bar input{border:1px solid #cbd5e1;border-radius:8px;padding:6px 10px;font:inherit;background:#fff}
+        #uk-pop .uk-bar button.on{background:#0f172a;color:#fff;border-color:#0f172a}
+        #uk-pop .uk-isi{overflow:auto;padding:10px 16px 16px}
+        #uk-pop .uk-tot{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px}
+        #uk-pop .uk-tot div{border:1px solid #e2e8f0;border-radius:10px;padding:8px}
+        #uk-pop .uk-tot b{display:block;font-size:17px}
+        #uk-pop .uk-tot span{font-size:11px;color:#64748b}
+        #uk-pop table{width:100%;border-collapse:collapse}
+        #uk-pop th,#uk-pop td{text-align:left;padding:6px 4px;border-bottom:1px solid #f1f5f9;vertical-align:top}
+        #uk-pop th{font-size:11px;color:#64748b;font-weight:700}
+        #uk-pop td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+        #uk-pop .uk-k{word-break:break-word}
+        #uk-pop .uk-k small{color:#94a3b8}
+        #uk-pop .uk-meter{height:4px;background:#e2e8f0;border-radius:4px;margin-top:3px}
+        #uk-pop .uk-meter i{display:block;height:4px;border-radius:4px;background:#ea580c}
+        #uk-pop .uk-tutup{border:0;background:#f1f5f9;border-radius:10px;padding:10px;margin:0 16px 14px;font-weight:700}
+        #uk-pop h4{margin:14px 0 6px;font-size:13px}
+        #uk-pop .uk-grafik{display:flex;align-items:flex-end;gap:3px;height:150px;padding:18px 0 0;border-bottom:1px solid #cbd5e1;margin-bottom:4px}
+        #uk-pop .uk-grafik .b{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;position:relative}
+        #uk-pop .uk-grafik .b i{display:block;width:100%;max-width:34px;background:#ea580c;border-radius:4px 4px 0 0;min-height:1px}
+        #uk-pop .uk-grafik .b.hi i{background:#9a3412}
+        #uk-pop .uk-grafik .b.nol i{background:#e2e8f0}
+        #uk-pop .uk-grafik .b em{position:absolute;top:-16px;font-style:normal;font-size:9px;color:#475569;white-space:nowrap}
+        #uk-pop .uk-sumbu{display:flex;gap:3px;font-size:9px;color:#64748b}
+        #uk-pop .uk-sumbu span{flex:1;min-width:0;text-align:center;overflow:visible;white-space:nowrap}
+    </style>
+    <div id="uk-pop" hidden role="dialog" aria-modal="true" aria-labelledby="uk-judul">
+        <div class="uk-box">
+            <div class="uk-head">
+                <h3 id="uk-judul">Ukur Bacaan Firestore (aplikasi admin)</h3>
+                <p>Jumlah dokumen yang dibaca dari server oleh aplikasi admin di semua perangkat, per bagian. Aplikasi rider & server belum dihitung di sini.</p>
+                <div class="uk-bar">
+                    <button type="button" data-uk="0" class="on">Hari ini</button>
+                    <button type="button" data-uk="-1">Kemarin</button>
+                    <button type="button" data-uk="7">7 hari</button>
+                    <button type="button" data-uk="30">30 hari</button>
+                    <input type="date" id="uk-tgl" aria-label="Pilih tanggal">
+                    <button type="button" id="uk-muat">Muat ulang</button>
+                </div>
+            </div>
+            <div class="uk-isi" id="uk-isi"><p>Memuat...</p></div>
+            <button type="button" class="uk-tutup" id="uk-tutup">Tutup</button>
+        </div>
+    </div>
+    <script type="module">
+        import { getApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
+        import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+        import { getFirestore, doc, setDoc, increment, serverTimestamp, collection, query, where, getDocs as ambilSemua } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        (function alatUkur() {
+            let app; try { app = getApp(); } catch (e) { return; }
+            const auth = getAuth(app), db = getFirestore(app);
+            const KOL = 'artifacts/onbid-2f87a/public/data/hemat_ukur';
+            const U = window.__ukData || { l: {}, s: {}, total: 0 };
+            const pad = n => String(n).padStart(2, '0');
+            const tglWib = ms => { const d = new Date(ms + 7 * 36e5); return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()); };
+            const geser = (k, n) => { const p = k.split('-').map(Number); return tglWib(Date.UTC(p[0], p[1] - 1, p[2]) + n * 864e5 + 5 * 36e5); };
+            const esc = s => String(s == null ? '' : s).replace(/[&<>"'`]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;'}[c]));
+            const angka = n => Number(n || 0).toLocaleString('id-ID');
+            let perangkat = '';
+            try { perangkat = localStorage.getItem('uk_perangkat') || ''; if (!/^[a-z0-9]{10}$/.test(perangkat)) { perangkat = Math.random().toString(36).slice(2, 12).padEnd(10, '0'); localStorage.setItem('uk_perangkat', perangkat); } }
+            catch (e) { perangkat = 'tanpa' + Math.random().toString(36).slice(2, 7); }
+            const alat = (() => { const ua = navigator.userAgent || ''; const jenis = /Android/i.test(ua) ? 'HP Android' : /iPhone|iPad/i.test(ua) ? 'iPhone/iPad' : /Windows/i.test(ua) ? 'Windows' : /Mac/i.test(ua) ? 'Mac' : 'Lainnya'; return jenis + ' ' + (window.screen ? screen.width + 'x' + screen.height : ''); })();
+            const kunciAman = k => String(k).replace(/[`]/g, "'").replace(/^__|__$/g, '_').slice(0, 140) || '?';
+
+            /* ---------- kirim hitungan ---------- */
+            let sedangKirim = false;
+            async function kirim() {
+                const u = auth.currentUser;
+                if (!u || !u.email || sedangKirim || !U.kotor) return;
+                const l = U.l, s = U.s, total = U.total;
+                U.l = {}; U.s = {}; U.total = 0; U.kotor = false;
+                const dl = {}, ds = {};
+                Object.keys(l).forEach(k => { const kk = kunciAman(k); dl[kk] = increment(l[k]); ds[kk] = increment(s[k] || 0); });
+                const tgl = tglWib(Date.now());
+                sedangKirim = true;
+                try {
+                    await setDoc(doc(db, KOL, tgl + '_' + perangkat), { tgl, perangkat, alat, email: String(u.email).toLowerCase().slice(0, 80), total: increment(total), l: dl, s: ds, update_at: serverTimestamp() }, { merge: true });
+                } catch (e) {
+                    // gagal (mis. offline): hitungan dikembalikan supaya dicoba lagi nanti
+                    Object.keys(l).forEach(k => { U.l[k] = (U.l[k] || 0) + l[k]; U.s[k] = (U.s[k] || 0) + (s[k] || 0); });
+                    U.total += total; U.kotor = true;
+                } finally { sedangKirim = false; }
+            }
+            setInterval(kirim, 15 * 60000);
+            document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') kirim(); });
+            window.addEventListener('pagehide', kirim);
+            window.ukKirimSekarang = kirim;
+
+            /* ---------- laporan (owner) ---------- */
+            let pilihan = 0;
+            async function muat() {
+                const isi = document.getElementById('uk-isi');
+                isi.innerHTML = '<p>Memuat...</p>';
+                await kirim();
+                const hari = tglWib(Date.now());
+                let daftarTgl;
+                if (pilihan === 7 || pilihan === 30) { daftarTgl = []; for (let i = 0; i < pilihan; i++) daftarTgl.push(geser(hari, -i)); }
+                else if (typeof pilihan === 'string') daftarTgl = [pilihan];
+                else daftarTgl = [geser(hari, pilihan)];
+                let docs = [];
+                try {
+                    const s = await ambilSemua(query(collection(db, KOL), where('tgl', 'in', daftarTgl)));
+                    docs = s.docs.map(d => d.data());
+                } catch (e) { isi.innerHTML = '<p>Gagal memuat (' + esc(e && e.code || 'koneksi') + ').</p>'; return; }
+                const gab = {}, kej = {}, per = {};
+                let total = 0;
+                docs.forEach(d => {
+                    total += Number(d.total) || 0;
+                    const pk = (d.alat || '?') + ' · ' + (d.email || '').split('@')[0] + ' · ' + String(d.perangkat || '').slice(0, 4);
+                    per[pk] = (per[pk] || 0) + (Number(d.total) || 0);
+                    Object.keys(d.l || {}).forEach(k => { gab[k] = (gab[k] || 0) + (Number(d.l[k]) || 0); kej[k] = (kej[k] || 0) + (Number((d.s || {})[k]) || 0); });
+                });
+                if (!docs.length) { isi.innerHTML = '<p>Belum ada data untuk ' + esc(daftarTgl.length > 1 ? daftarTgl.length + ' hari ini' : daftarTgl[0]) + '. Data masuk tiap 15 menit dari setiap perangkat admin yang sudah memakai versi ini.</p>'; return; }
+                // per koleksi (tanpa nomor baris)
+                const perKol = {};
+                Object.keys(gab).forEach(k => { const kk = k.replace(/ @L[\d?]+$/, ''); perKol[kk] = (perKol[kk] || 0) + gab[k]; });
+                const baris = (obj, maks, extra) => Object.keys(obj).sort((a, b) => obj[b] - obj[a]).slice(0, maks).map((k, i) => {
+                    const p = total ? obj[k] / total * 100 : 0;
+                    const m = /^(.*?)( @L[\d?]+)?$/.exec(k);
+                    return '<tr><td class="n">' + (i + 1) + '</td><td class="uk-k">' + esc(m[1]) + (m[2] ? ' <small>' + esc(m[2].trim()) + '</small>' : '') +
+                        '<div class="uk-meter"><i style="width:' + Math.min(100, p).toFixed(1) + '%"></i></div></td><td class="n"><b>' + angka(obj[k]) + '</b><br><small>' + p.toFixed(1) + '%</small></td>' +
+                        (extra ? '<td class="n">' + angka(extra[k]) + '</td>' : '') + '</tr>';
+                }).join('');
+                const jmlHari = daftarTgl.length;
+                // (30 Des 2026) grafik batang bacaan admin per hari (mode 7 / 30 hari)
+                let grafik = '';
+                if (jmlHari > 1) {
+                    const perHari = {}; docs.forEach(d => { perHari[d.tgl] = (perHari[d.tgl] || 0) + (Number(d.total) || 0); });
+                    const urut = daftarTgl.slice().reverse(), maks = Math.max(1, ...urut.map(t => perHari[t] || 0));
+                    const pendek = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'jt' : n >= 1000 ? Math.round(n / 1000) + 'rb' : String(n);
+                    const labelTiap = jmlHari > 10 ? 5 : 1;
+                    grafik = '<h4>Bacaan admin per hari</h4><div class="uk-grafik" role="img" aria-label="Grafik bacaan admin per hari">' +
+                        urut.map((t, i) => { const v = perHari[t] || 0; return '<div class="b' + (t === hari ? ' hi' : '') + (v ? '' : ' nol') + '" title="' + esc(t + ': ' + angka(v) + ' bacaan') + '">' +
+                            ((jmlHari <= 10 || v === maks) && v ? '<em>' + esc(pendek(v)) + '</em>' : '') + '<i style="height:' + (v ? Math.max(2, v / maks * 100) : 1).toFixed(1) + '%"></i></div>'; }).join('') +
+                        '</div><div class="uk-sumbu">' + urut.map((t, i) => '<span>' + ((i % labelTiap === 0 || i === urut.length - 1) ? esc(String(Number(t.slice(8))) + '/' + String(Number(t.slice(5, 7)))) : '') + '</span>').join('') + '</div>' +
+                        '<p style="color:#64748b;font-size:11px;margin:4px 0 0">Ketuk batang untuk melihat angkanya. Batang abu-abu = belum ada data (perangkat belum memakai versi ini).</p>';
+                }
+                isi.innerHTML =
+                    '<div class="uk-tot"><div><span>Total bacaan admin</span><b>' + angka(total) + '</b><span>' + (jmlHari > 1 ? 'rata-rata ' + angka(Math.round(total / jmlHari)) + '/hari' : esc(daftarTgl[0])) + '</span></div>' +
+                    '<div><span>Perangkat admin</span><b>' + Object.keys(per).length + '</b><span>yang mengirim data</span></div>' +
+                    '<div><span>Bagian tercatat</span><b>' + Object.keys(gab).length + '</b><span>pantauan & pengambilan</span></div></div>' +
+                    grafik +
+                    '<p style="color:#64748b;font-size:12px;margin:8px 0 8px">Bandingkan dengan angka Reads di Firebase: sisanya berasal dari aplikasi rider dan server. Hari tagihan Firebase berganti jam 15.00 WIB, laporan ini per tanggal WIB (00.00–24.00).</p>' +
+                    '<h4>Per koleksi</h4><table><tr><th>#</th><th>Bagian</th><th class="n">Bacaan</th></tr>' + baris(perKol, 25) + '</table>' +
+                    '<h4>Detail per baris kode (30 terbesar)</h4><table><tr><th>#</th><th>Bagian</th><th class="n">Bacaan</th><th class="n">Kejadian</th></tr>' + baris(gab, 30, kej) + '</table>' +
+                    '<h4>Per perangkat</h4><table><tr><th>#</th><th>Perangkat</th><th class="n">Bacaan</th></tr>' + baris(per, 20) + '</table>';
+            }
+            function buka() { document.getElementById('uk-pop').hidden = false; muat(); }
+            window.ukBuka = buka;
+            document.getElementById('uk-tutup').addEventListener('click', () => { document.getElementById('uk-pop').hidden = true; });
+            document.getElementById('uk-muat').addEventListener('click', muat);
+            document.querySelectorAll('#uk-pop [data-uk]').forEach(b => b.addEventListener('click', () => {
+                pilihan = Number(b.dataset.uk); document.getElementById('uk-tgl').value = '';
+                document.querySelectorAll('#uk-pop [data-uk]').forEach(x => x.classList.toggle('on', x === b)); muat();
+            }));
+            document.getElementById('uk-tgl').addEventListener('change', e => {
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) return;
+                pilihan = e.target.value; document.querySelectorAll('#uk-pop [data-uk]').forEach(x => x.classList.remove('on')); muat();
+            });
+
+            // tombol di Menu Lainnya (hanya akun owner)
+            function pasangTombol(owner) {
+                let b = document.getElementById('btn-menu-ukur');
+                if (!b) {
+                    const acuan = document.getElementById('btn-menu-nota'); if (!acuan || !acuan.parentNode) return;
+                    b = document.createElement('button'); b.type = 'button'; b.id = 'btn-menu-ukur'; b.className = acuan.className;
+                    b.innerHTML = '<i class="fa-solid fa-gauge-high text-3xl text-orange-600 group-hover:scale-110 transition-transform"></i>' +
+                        '<span class="text-[9px] font-black uppercase tracking-wider text-slate-600 text-center leading-tight mt-1">Ukur<br>Bacaan</span>';
+                    b.addEventListener('click', buka);
+                    acuan.parentNode.insertBefore(b, acuan.nextSibling);
+                }
+                b.style.display = owner ? '' : 'none';
+            }
+            onAuthStateChanged(auth, u => {
+                const r = u && typeof window.roleFromEmail === 'function' ? window.roleFromEmail(u.email) : null;
+                pasangTombol(r === 'owner');
+                if (u) setTimeout(kirim, 60000);
+            });
+        })();
+    </script>
+    <!-- (30 Des 2026) AKHIR ALAT UKUR BACAAN -->
 </body>
 </html>
