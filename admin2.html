@@ -6472,6 +6472,24 @@
         // (selama jedanya < 30 menit), bukan membaca ulang semuanya. Tetap realtime; bisa dibuka di beberapa tab.
         // Kalau browser tidak mendukung (mis. mode penyamaran), otomatis kembali ke cara lama.
         const db = (() => {
+            // (31 Des 2026) Kalau admin sudah lama tidak dibuka (> 25 menit), cache lama TIDAK dipakai:
+            // isinya banyak order yang sudah selesai, dan Firestore harus mengecek ulang satu per satu sebelum
+            // daftar tampil (ini yang membuat loading lama + bacaan bertambah). Sesi ini memakai memori saja
+            // (seperti sebelum ada cache) dan cache lama dihapus; muat ulang berikutnya kembali hemat.
+            try {
+                const KUNCI = 'hb_admin_aktif', t = +(localStorage.getItem(KUNCI) || 0);
+                const tandai = () => { try { localStorage.setItem(KUNCI, String(Date.now())); } catch (e) {} };
+                tandai();
+                setInterval(() => { if (!document.hidden) tandai(); }, 60000);
+                document.addEventListener('visibilitychange', tandai);
+                window.addEventListener('pagehide', tandai);
+                if (!t || Date.now() - t > 25 * 60000) {
+                    const d = __fsSemua.initializeFirestore(app, { localCache: __fsSemua.memoryLocalCache() });
+                    try { indexedDB.deleteDatabase('firestore/[DEFAULT]/' + firebaseConfig.projectId + '/main'); } catch (e) {}
+                    console.info('[Hemat baca] lama tidak dibuka: mulai tanpa cache lama');
+                    return d;
+                }
+            } catch (e) {}
             try {
                 return __fsSemua.initializeFirestore(app, { localCache: __fsSemua.persistentLocalCache({ tabManager: __fsSemua.persistentMultipleTabManager() }) });
             } catch (e) {
@@ -16333,6 +16351,7 @@
 
                 // Catat ongkir ke histori nomor ini (terpisah dari order; kalau gagal, order tetap aman)
                 window.catatOngkirPelangganDx(phone, feeParsed.real, custName);
+                if (typeof window.lkSesudahKirim === 'function') window.lkSesudahKirim(phone);   // (31 Des 2026) patokan lokasi admin (tidak masuk order)
 
                 document.getElementById('cust-phone').value = ''; document.getElementById('cust-name').value = '';
                 document.getElementById('order-details').value = ''; document.getElementById('order-fee').value = '';
@@ -16420,6 +16439,7 @@
 
                 // Catat ongkir ke histori nomor ini (terpisah dari order; kalau gagal, order tetap aman)
                 window.catatOngkirPelangganDx(phone, feeParsed.real, custName);
+                if (typeof window.lkSesudahKirim === 'function') window.lkSesudahKirim(phone);   // (31 Des 2026) patokan lokasi admin (tidak masuk order)
 
                 // Bersihkan form
                 document.getElementById('cust-phone').value = ''; document.getElementById('cust-name').value = '';
@@ -40508,5 +40528,150 @@
         })();
     </script>
     <!-- (30 Des 2026) AKHIR ALAT UKUR BACAAN -->
+    <!-- ===================== PATOKAN LOKASI RUMAH PELANGGAN (31 Des 2026) =====================
+         Halaman input (dispatch), di bawah ongkir: kolom "Lokasi rumah pelanggan" + daftar lokasi tersimpan untuk nomor WA ini.
+         - HANYA patokan admin: TIDAK ikut tersimpan di order dan TIDAK terkirim ke aplikasi rider.
+         - Disimpan di koleksi pelanggan_lokasi/{nomor 62xxx} (khusus admin) saat order berhasil dikirim, maks 10 lokasi per nomor.
+         - 1 bacaan saat nomor diisi (disimpan di memori selama halaman terbuka), 1 bacaan + 1 tulisan saat lokasi baru dipakai. -->
+    <style>
+        .lk-wadah { margin-top: 12px; }
+        #page-dispatch .lk-wadah .lk-lbl { display: block; font-size: 13px; font-weight: 800; color: var(--ad-ink, #1f2937); margin-bottom: 6px; }
+        .lk-wadah .lk-in { width: 100%; box-sizing: border-box; }
+        /* daftar lokasi tersimpan: tulisan kecil hijau (bukan kotak), ketuk untuk memakai */
+        .lk-daftar { margin-top: 4px; }
+        .lk-daftar:empty { display: none; }
+        .lk-atas { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+        .lk-atas small { font-size: 11.5px; font-weight: 600; color: var(--dx-muted, #6b7280); }
+        .lk-atas button { border: 0; background: none; padding: 4px 0; font-family: inherit; font-size: 11.5px; font-weight: 800; color: var(--ad-bad, #b42318); cursor: pointer; }
+        .lk-item { display: flex; align-items: flex-start; gap: 6px; width: 100%; border: 0; background: none; padding: 3px 0; margin: 0; text-align: left; font-family: inherit; font-size: 12.5px; font-weight: 700; line-height: 1.35; color: #15803d; cursor: pointer; }
+        .lk-item span { overflow-wrap: anywhere; }
+        .lk-item.on { text-decoration: underline; }
+        .lk-item.lk-hapus { color: var(--ad-bad, #b42318); }
+        .lk-item b { flex: none; font-weight: 800; }
+    </style>
+    <script type="module">
+        import { getApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
+        import { getFirestore, doc, getDoc as __ukR_getDoc, setDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        (function patokanLokasi() {
+            let db; try { db = getFirestore(getApp()); } catch (e) { return; }
+            const getDoc = (typeof window.__ukG === 'function') ? window.__ukG('doc', __ukR_getDoc) : __ukR_getDoc;   // alat ukur bacaan
+            const $ = (id) => document.getElementById(id);
+            const ongkir = $('dx-ongkir-histori');
+            if (!ongkir || $('lk-wadah')) return;
+            const MAKS = 10, PANJANG = 100;
+            const bersih = (v) => String(v || '').replace(/[\u0000-\u001f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, PANJANG);
+            const nomorDari = (v) => (typeof window.nomorWaNormalDx === 'function') ? window.nomorWaNormalDx(v) : null;
+            const tost = (j, i, gagal) => { if (typeof window.abToast === 'function') window.abToast(j, i || '', null, !!gagal); };
+
+            // ---- tampilan: dipasang tepat di bawah rekomendasi ongkir ----
+            const wadah = document.createElement('div');
+            wadah.className = 'lk-wadah'; wadah.id = 'lk-wadah';
+            wadah.innerHTML = '<label for="lk-input" class="lk-lbl">Lokasi rumah pelanggan <span class="dx-opt">(disarankan, tidak wajib · tidak dikirim ke rider)</span></label>'
+                + '<input type="text" id="lk-input" class="dx-input lk-in" maxlength="' + PANJANG + '" autocomplete="off" enterkeyhint="done" placeholder="Contoh: Rumah, Jl. Yos Sudarso gg. 3 dekat masjid">'
+                + '<div id="lk-daftar" class="lk-daftar" aria-live="polite"></div>';
+            ongkir.insertAdjacentElement('afterend', wadah);
+            const inp = $('lk-input'), box = $('lk-daftar');
+
+            const cache = new Map();          // nomor -> daftar [{t, n}] (memori saja)
+            let nomorAktif = '', modeHapus = false, mati = false, urut = 0;
+
+            function daftarSah(d) {
+                return (d && Array.isArray(d.daftar) ? d.daftar : [])
+                    .map((x) => ({ t: bersih(x && x.t), n: Math.max(1, Math.min(100000, Math.round(Number(x && x.n)) || 1)) }))
+                    .filter((x) => x.t).slice(0, MAKS);
+            }
+            function tandai() {
+                const v = bersih(inp.value).toLowerCase();
+                box.querySelectorAll('.lk-item').forEach((b) => b.classList.toggle('on', !modeHapus && v && b.dataset.t.toLowerCase() === v));
+            }
+            function gambar() {
+                const daftar = cache.get(nomorAktif) || [];
+                box.textContent = '';
+                if (!nomorAktif || !daftar.length) return;
+                const atas = document.createElement('div'); atas.className = 'lk-atas';
+                const judul = document.createElement('small'); judul.textContent = modeHapus ? 'Ketuk lokasi yang ingin dihapus:' : 'Lokasi tersimpan (ketuk untuk memakai):';
+                const tbl = document.createElement('button'); tbl.type = 'button'; tbl.textContent = modeHapus ? 'Selesai' : 'Hapus';
+                tbl.addEventListener('click', () => { modeHapus = !modeHapus; gambar(); });
+                atas.append(judul, tbl);
+                box.appendChild(atas);
+                daftar.forEach((x) => {
+                    const b = document.createElement('button'); b.type = 'button'; b.className = 'lk-item' + (modeHapus ? ' lk-hapus' : ''); b.dataset.t = x.t;
+                    const k = document.createElement('b'); k.textContent = modeHapus ? '×' : '•'; k.setAttribute('aria-hidden', 'true');
+                    const s = document.createElement('span'); s.textContent = x.t;
+                    b.append(k, s);
+                    if (modeHapus) b.setAttribute('aria-label', 'Hapus lokasi ' + x.t);
+                    b.addEventListener('click', () => modeHapus ? hapus(x.t) : pilih(x.t));
+                    box.appendChild(b);
+                });
+                tandai();
+            }
+            function pilih(t) { inp.value = t; tandai(); }
+
+            async function baca(nomor, dariServer) {
+                if (!dariServer && cache.has(nomor)) return cache.get(nomor);
+                const s = await getDoc(doc(db, 'pelanggan_lokasi', nomor));
+                const d = daftarSah(s.exists() ? s.data() : null);
+                cache.set(nomor, d);
+                return d;
+            }
+            // dipanggil setiap nomor WA berubah (ikut fungsi cek histori ongkir yang sudah ada)
+            async function cekNomor() {
+                const n = nomorDari($('cust-phone') && $('cust-phone').value);
+                if (n === nomorAktif) return;
+                const id = ++urut;
+                nomorAktif = n || ''; modeHapus = false;
+                if (!n) { inp.value = ''; gambar(); return; }
+                if (mati) return;
+                try { await baca(n); } catch (e) {
+                    if (e && e.code === 'permission-denied') { mati = true; console.warn('[Lokasi] Rules pelanggan_lokasi belum dipasang.'); }
+                    return;
+                }
+                if (id === urut) gambar();
+            }
+            async function simpanDaftar(nomor, ubah) {
+                const lama = await baca(nomor, true);           // data terbaru (admin lain mungkin baru menambah)
+                const baru = ubah(lama.map((x) => ({ ...x }))).slice(0, MAKS);
+                await setDoc(doc(db, 'pelanggan_lokasi', nomor), { daftar: baru, diubah_at: serverTimestamp() });
+                cache.set(nomor, baru);
+                if (nomorAktif === nomor) gambar();
+            }
+            async function hapus(t) {
+                const nomor = nomorAktif; if (!nomor) return;
+                try {
+                    await simpanDaftar(nomor, (d) => d.filter((x) => x.t.toLowerCase() !== t.toLowerCase()));
+                    if (bersih(inp.value).toLowerCase() === t.toLowerCase()) inp.value = '';
+                    if (!(cache.get(nomor) || []).length) modeHapus = false;
+                    gambar(); tost('Lokasi dihapus', 'Dari nomor ini saja. Order tidak berubah.');
+                } catch (e) { tost('Gagal menghapus', e && e.code === 'permission-denied' ? 'Rules Firestore belum diperbarui.' : 'Periksa koneksi internet lalu coba lagi.', true); }
+            }
+
+            // Dipanggil SETELAH order berhasil dikirim. Terpisah dari order: kalau gagal, order tetap aman.
+            window.lkSesudahKirim = (phoneRaw) => {
+                const nomor = nomorDari(phoneRaw), t = bersih(inp.value);
+                inp.value = ''; nomorAktif = ''; modeHapus = false; box.textContent = '';
+                if (!nomor || !t || mati) return;
+                simpanDaftar(nomor, (d) => {
+                    const i = d.findIndex((x) => x.t.toLowerCase() === t.toLowerCase());
+                    const n = i >= 0 ? d[i].n + 1 : 1;
+                    if (i >= 0) d.splice(i, 1);
+                    d.unshift({ t, n });                          // terakhir dipakai di depan
+                    return d;
+                }).catch((e) => {
+                    if (e && e.code === 'permission-denied') mati = true;
+                    console.warn('[Lokasi] Gagal menyimpan patokan lokasi:', e);
+                });
+            };
+
+            // ikut setiap pemeriksaan nomor & setiap form dikosongkan (tanpa mengubah fungsi aslinya)
+            const asliCek = window.cekHistoriOngkir;
+            if (typeof asliCek === 'function') window.cekHistoriOngkir = function () { const r = asliCek.apply(this, arguments); setTimeout(cekNomor, 0); return r; };
+            const asliReset = window.dxResetFormUI;
+            if (typeof asliReset === 'function') window.dxResetFormUI = function () { inp.value = ''; nomorAktif = ''; modeHapus = false; box.textContent = ''; return asliReset.apply(this, arguments); };
+            inp.addEventListener('input', tandai);
+            inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } });
+            cekNomor();
+        })();
+    </script>
+    <!-- ===================== AKHIR PATOKAN LOKASI ===================== -->
 </body>
 </html>
