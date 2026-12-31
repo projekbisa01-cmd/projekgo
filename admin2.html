@@ -15058,7 +15058,7 @@
                     const idA = idAmanDx(order.id), uidA = idAmanDx(order.rider_uid);
 
                     let itemHtml = `
-                        <div class="${gagal ? 'bg-rose-50 border-rose-300' : 'bg-white border-slate-200'} rounded-xl p-2 border shadow-sm flex flex-col gap-1.5 relative overflow-hidden transition-all duration-500 mb-1.5">
+                        <div data-hist-id="${idA}" class="${gagal ? 'bg-rose-50 border-rose-300' : 'bg-white border-slate-200'} rounded-xl p-2 border shadow-sm flex flex-col gap-1.5 relative overflow-hidden transition-all duration-500 mb-1.5">
                             <div class="absolute left-0 top-0 bottom-0 w-1 ${gagal ? 'bg-rose-500' : 'bg-sky-500'}"></div>
                             <div class="pl-1.5 flex flex-col gap-1">
                                 <div class="flex justify-between items-center w-full">
@@ -40548,6 +40548,24 @@
         .lk-item.on { text-decoration: underline; }
         .lk-item.lk-hapus { color: var(--ad-bad, #b42318); }
         .lk-item b { flex: none; font-weight: 800; }
+        /* (31 Des 2026) kartu Histori: tombol "Alamat" + pop up tambah alamat */
+        .lkh-tbl { margin: 2px 0 0 4px; width: calc(100% - 4px); padding: 4px 0; border-radius: 4px; border: 1px solid #bbf7d0; background: #f0fdf4; color: #15803d; font-family: inherit; font-size: 11px; font-weight: 900; display: flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer; }
+        #lkh-pop { position: fixed; inset: 0; z-index: 9000; background: rgba(15,23,42,.55); display: flex; align-items: center; justify-content: center; padding: 16px; }
+        #lkh-pop[hidden] { display: none; }
+        .lkh-kotak { width: 100%; max-width: 420px; max-height: 86vh; overflow: auto; background: #fff; border-radius: 16px; padding: 16px; box-shadow: 0 10px 40px rgba(0,0,0,.25); font-family: 'Plus Jakarta Sans', system-ui, sans-serif; color: #0f172a; }
+        .lkh-kotak h3 { margin: 0 0 2px; font-size: 15px; font-weight: 800; line-height: 1.3; overflow-wrap: anywhere; }
+        .lkh-kotak .lkh-sub { font-size: 11.5px; font-weight: 600; color: #64748b; margin-bottom: 10px; }
+        .lkh-kotak .lk-item { min-height: 0; height: auto; cursor: default; }
+        .lkh-kotak .lk-item.lk-hapus { cursor: pointer; }
+        .lkh-baris { display: flex; gap: 8px; margin-top: 10px; }
+        .lkh-baris input { flex: 1; min-width: 0; height: 44px; border-radius: 10px; border: 1.5px solid #cbd5e1; padding: 0 10px; font-family: inherit; font-size: 14px; background: #fff; color: #0f172a; }
+        .lkh-baris input:focus { outline: 2px solid #15803d; outline-offset: 1px; }
+        .lkh-aksi { display: flex; gap: 8px; margin-top: 12px; }
+        .lkh-aksi button { flex: 1; height: 44px; border-radius: 10px; font-family: inherit; font-size: 14px; font-weight: 800; cursor: pointer; }
+        .lkh-aksi .lkh-tutup { border: 1.5px solid #cbd5e1; background: #fff; color: #334155; }
+        .lkh-aksi .lkh-simpan { border: 0; background: #15803d; color: #fff; }
+        .lkh-aksi .lkh-simpan:disabled { opacity: .5; }
+        .lkh-ket { font-size: 11px; font-weight: 700; color: #64748b; margin-top: 6px; }
     </style>
     <script type="module">
         import { getApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
@@ -40670,6 +40688,93 @@
             inp.addEventListener('input', tandai);
             inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } });
             cekNomor();
+
+            // ================= KARTU HISTORI: tombol "Alamat" -> pop up tambah alamat =================
+            // Tiap kartu histori yang punya nomor WA diberi tombol "Alamat". Daftar alamat baru dibaca saat tombol
+            // diketuk (1 bacaan per nomor, lalu disimpan di memori), jadi membuka halaman Histori tidak menambah bacaan.
+            const daftarHist = $('history-orders-list');
+            const pop = document.createElement('div'); pop.id = 'lkh-pop'; pop.hidden = true;
+            pop.innerHTML = '<div class="lkh-kotak" role="dialog" aria-modal="true" aria-labelledby="lkh-judul">'
+                + '<h3 id="lkh-judul"></h3><div class="lkh-sub">Patokan admin saja, tidak dikirim ke rider.</div>'
+                + '<div id="lkh-isi"></div>'
+                + '<div class="lkh-baris"><input type="text" id="lkh-in" maxlength="' + PANJANG + '" autocomplete="off" enterkeyhint="done" placeholder="Contoh: Rumah, Perum Gombong Asri blok C7" aria-label="Alamat baru"></div>'
+                + '<div class="lkh-aksi"><button type="button" class="lkh-tutup" id="lkh-tutup">Tutup</button><button type="button" class="lkh-simpan" id="lkh-simpan">Simpan</button></div></div>';
+            document.body.appendChild(pop);
+            const pIsi = $('lkh-isi'), pIn = $('lkh-in'), pSimpan = $('lkh-simpan');
+            let pNomor = '', pHapus = false, pUrut = 0;
+            function infoKartu(id) {
+                const o = (Array.isArray(window.currentHistoryData) ? window.currentHistoryData : []).find((x) => x && x.id === id);
+                return o ? { nomor: nomorDari(o.customer_phone), nama: bersih(o.Nama_Pelanggan || o.customer_name || '').slice(0, 60) } : { nomor: null, nama: '' };
+            }
+            function pTampil() {
+                const d = cache.get(pNomor) || [];
+                pIsi.textContent = '';
+                if (!d.length) { pHapus = false; const k = document.createElement('div'); k.className = 'lkh-ket'; k.textContent = 'Belum ada alamat tersimpan untuk nomor ini.'; pIsi.appendChild(k); return; }
+                const atas = document.createElement('div'); atas.className = 'lk-atas';
+                const j = document.createElement('small'); j.textContent = pHapus ? 'Ketuk alamat yang ingin dihapus:' : 'Alamat tersimpan:';
+                const t = document.createElement('button'); t.type = 'button'; t.textContent = pHapus ? 'Selesai' : 'Hapus';
+                t.addEventListener('click', () => { pHapus = !pHapus; pTampil(); });
+                atas.append(j, t); pIsi.appendChild(atas);
+                d.forEach((x) => {
+                    const b = document.createElement('button'); b.type = 'button'; b.className = 'lk-item' + (pHapus ? ' lk-hapus' : '');
+                    const k = document.createElement('b'); k.textContent = pHapus ? '×' : '•'; k.setAttribute('aria-hidden', 'true');
+                    const sp = document.createElement('span'); sp.textContent = x.t; b.append(k, sp);
+                    if (pHapus) {
+                        b.setAttribute('aria-label', 'Hapus alamat ' + x.t);
+                        b.addEventListener('click', async () => {
+                            const n = pNomor;
+                            try { await simpanDaftar(n, (dd) => dd.filter((y) => y.t.toLowerCase() !== x.t.toLowerCase())); if (pNomor === n) pTampil(); tost('Alamat dihapus', 'Dari nomor ini saja.'); }
+                            catch (e) { tost('Gagal menghapus', e && e.code === 'permission-denied' ? 'Rules Firestore belum diperbarui.' : 'Periksa koneksi internet lalu coba lagi.', true); }
+                        });
+                    } else b.tabIndex = -1;
+                    pIsi.appendChild(b);
+                });
+            }
+            function pTutup() { pop.hidden = true; pNomor = ''; pIn.value = ''; pUrut++; }
+            function pBuka(nomor, nama) {
+                pNomor = nomor; pHapus = false; pIn.value = ''; const id = ++pUrut;
+                $('lkh-judul').textContent = 'Tambah alamat untuk pelanggan "' + (nama && nama !== '-' ? nama : nomor) + '"';
+                pIsi.innerHTML = '<div class="lkh-ket">Memuat…</div>';
+                pop.hidden = false;
+                setTimeout(() => { try { pIn.focus(); } catch (e) {} }, 50);
+                baca(nomor).then(() => { if (id === pUrut) pTampil(); }).catch((e) => {
+                    if (id !== pUrut) return;
+                    pIsi.innerHTML = ''; const k = document.createElement('div'); k.className = 'lkh-ket';
+                    k.textContent = e && e.code === 'permission-denied' ? 'Rules Firestore belum diperbarui.' : 'Gagal memuat. Periksa koneksi internet.'; pIsi.appendChild(k);
+                });
+            }
+            async function pKirim() {
+                const t = bersih(pIn.value), n = pNomor;
+                if (!n) return;
+                if (!t) { pIn.focus(); return; }
+                if (pSimpan.disabled) return;
+                pSimpan.disabled = true;
+                try {
+                    await simpanDaftar(n, (d) => { const i = d.findIndex((x) => x.t.toLowerCase() === t.toLowerCase()); const c = i >= 0 ? d[i].n : 1; if (i >= 0) d.splice(i, 1); d.unshift({ t, n: c }); return d; });
+                    if (pNomor === n) { pIn.value = ''; pTampil(); }
+                    tost('Alamat disimpan', 'Muncul di halaman input saat nomor ini diisi.');
+                } catch (e) { tost('Gagal menyimpan', e && e.code === 'permission-denied' ? 'Rules Firestore belum diperbarui.' : 'Periksa koneksi internet lalu coba lagi.', true); }
+                finally { pSimpan.disabled = false; }
+            }
+            pSimpan.addEventListener('click', pKirim);
+            pIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); pKirim(); } });
+            $('lkh-tutup').addEventListener('click', pTutup);
+            pop.addEventListener('click', (e) => { if (e.target === pop) pTutup(); });
+            document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !pop.hidden) pTutup(); });
+
+            function hiasKartu() {
+                if (!daftarHist) return;
+                daftarHist.querySelectorAll('[data-hist-id]').forEach((kartu) => {
+                    if (kartu.querySelector('.lkh-tbl')) return;
+                    const info = infoKartu(kartu.dataset.histId);
+                    if (!info.nomor) return;                              // order tanpa nomor WA (mis. order otomatis): tidak diberi tombol
+                    const b = document.createElement('button'); b.type = 'button'; b.className = 'lkh-tbl';
+                    b.innerHTML = '<i class="fa-solid fa-location-dot" aria-hidden="true"></i> Alamat';
+                    b.addEventListener('click', () => { const i = infoKartu(kartu.dataset.histId); if (i.nomor) pBuka(i.nomor, i.nama); });
+                    kartu.appendChild(b);
+                });
+            }
+            if (daftarHist) { new MutationObserver(hiasKartu).observe(daftarHist, { childList: true, subtree: false }); hiasKartu(); }
         })();
     </script>
     <!-- ===================== AKHIR PATOKAN LOKASI ===================== -->
